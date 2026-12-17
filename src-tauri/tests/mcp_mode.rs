@@ -71,6 +71,17 @@ fn print_config_prints_this_binarys_entries_without_starting_the_server() {
 }
 
 #[test]
+fn print_config_with_other_arguments_ends_with_a_usage_error_without_starting_the_server() {
+    // A bridge whose Python would succeed: exit 2 with no output means the server never started.
+    let bridge = bridge_with_python("echo started");
+    let output = app(bridge.path(), &["--mcp", "--print-config", "--tools", "drive"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "stdout: {}", String::from_utf8_lossy(&output.stdout));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("--print-config takes no other arguments"), "{stderr}");
+}
+
+#[test]
 fn an_argument_that_is_not_unicode_ends_with_a_usage_error() {
     use std::os::unix::ffi::OsStrExt;
     let bridge = bridge_with_python("exit 0");

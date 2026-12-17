@@ -1099,6 +1099,9 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
         Some(Ok(arguments)) if crate::mcp_mode::print_config_asked(&arguments) => {
             std::process::exit(crate::mcp_mode::print_config());
         }
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_with_other_arguments(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config_usage_error());
+        }
         Some(Ok(arguments)) => {
             let resources = tauri::utils::platform::resource_dir(package, &tauri::Env::default());
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));

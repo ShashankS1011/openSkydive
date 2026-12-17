@@ -31,6 +31,13 @@ with its token can use. The command depends on how you installed openSkydive:
 Or run the installed app with `--mcp --print-config`: it prints the Claude Code, Codex and Cursor entries
 below with the binary's full path filled in, then exits without starting the server.
 
+On Windows the release build has no console window of its own, so in PowerShell use the `| Out-Host` pipe,
+which makes PowerShell wait for the command and print what it says (not tried on Windows):
+
+```powershell
+& "$env:LOCALAPPDATA\openSkydive\openskydive.exe" --mcp --print-config | Out-Host
+```
+
 For Claude Code on macOS:
 
 ```bash

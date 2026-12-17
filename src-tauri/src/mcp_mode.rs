@@ -28,6 +28,21 @@ pub fn print_config_asked(arguments: &[String]) -> bool {
     matches!(arguments, [only] if only == PRINT_CONFIG_FLAG)
 }
 
+/// Whether `--print-config` appears with other arguments, as in `--mcp --print-config --tools drive`.
+/// That is a usage error rather than a server start, so a mistyped print request never starts the server.
+pub fn print_config_with_other_arguments(arguments: &[String]) -> bool {
+    arguments.len() > 1 && arguments.iter().any(|argument| argument == PRINT_CONFIG_FLAG)
+}
+
+/// Reports `--print-config` combined with other arguments and returns the usage-error exit code.
+pub fn print_config_usage_error() -> i32 {
+    eprintln!(
+        "openSkydive {FLAG} {PRINT_CONFIG_FLAG}: {PRINT_CONFIG_FLAG} takes no other arguments. \
+         Use {FLAG} {PRINT_CONFIG_FLAG} on its own to print the client entries."
+    );
+    2
+}
+
 /// Prints the MCP entry for Claude Code, Codex and Cursor with this binary's full path, without starting
 /// the server, and returns the exit code this process should end with.
 pub fn print_config() -> i32 {
@@ -205,6 +220,16 @@ mod tests {
         assert!(!print_config_asked(&[]));
         assert!(!print_config_asked(&strings(&["--print-config", "--tools", "drive"])));
         assert!(!print_config_asked(&strings(&["--tools", "drive"])));
+    }
+
+    #[test]
+    fn print_config_with_other_arguments_is_a_usage_error_not_a_server_start() {
+        assert!(print_config_with_other_arguments(&strings(&["--print-config", "--tools", "drive"])));
+        assert!(print_config_with_other_arguments(&strings(&["--tools", "drive", "--print-config"])));
+        assert!(!print_config_with_other_arguments(&strings(&["--print-config"])));
+        assert!(!print_config_with_other_arguments(&strings(&["--tools", "drive"])));
+        assert!(!print_config_with_other_arguments(&[]));
+        assert_eq!(print_config_usage_error(), 2);
     }
 
     #[test]
