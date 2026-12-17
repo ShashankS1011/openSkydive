@@ -1,6 +1,6 @@
 # Builds the installers: a DMG on macOS, a setup .exe on Windows, and a .deb on Linux.
-# Download them from the run's artifacts. A v* tag also publishes all three as a GitHub Release, under the
-# names the README's download buttons use.
+# Download them from the run's artifacts. A v* tag also publishes all three, with a SHA256SUMS file, as a
+# GitHub Release, under the names the README's download buttons use.
 name: Build installers
 
 # Runs nightly on main, on v* tags, and by hand. To build a PR branch: gh workflow run build.yml --ref <branch>
@@ -88,6 +88,7 @@ jobs:
           cp artifacts/macos-dmg/*.dmg openSkydive-macOS.dmg
           cp artifacts/windows-exe/*-setup.exe openSkydive-Windows-setup.exe
           cp artifacts/linux-deb/*.deb openSkydive-Linux.deb
+          sha256sum openSkydive-macOS.dmg openSkydive-Windows-setup.exe openSkydive-Linux.deb > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" openSkydive-macOS.dmg openSkydive-Windows-setup.exe \
-            openSkydive-Linux.deb \
+            openSkydive-Linux.deb SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "openSkydive $GITHUB_REF_NAME" --generate-notes
