@@ -8,6 +8,7 @@ export interface HistoryRecord {
   outcome: "done" | "failed" | "stopped";
   summary: string;
   steps: number;
+  durationMs: number;
 }
 
 /** What the desktop shell must do because the overlay changed. */
@@ -30,7 +31,8 @@ function record(prev: OverlayState, next: OverlayState): WindowEffect[] {
   const outcome = outcomeOf(prev, next);
   if (outcome === null) return [];
   const summary = outcome === "stopped" ? "" : next.message;
-  const entry = { request: prev.request, mode: prev.mode, outcome, summary, steps: prev.steps.length };
+  // The running state holds the elapsed time: stopping a task forgets it in the next state.
+  const entry = { request: prev.request, mode: prev.mode, outcome, summary, steps: prev.steps.length, durationMs: Math.max(0, Math.round(prev.elapsedMs)) };
   return [{ type: "record", entry }];
 }
 

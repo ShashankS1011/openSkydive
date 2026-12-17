@@ -1,3 +1,4 @@
+import { historyMeta } from "../core/format";
 import { formatModelRef, parseModelRef } from "../core/modelRef";
 import { ACTIONS, findClashes, isGlobal, keysLabel, keysOf, type Action, type Bindings, type Platform } from "../core/shortcuts";
 import { el } from "../ui/dom";
@@ -328,6 +329,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
             el("li", { "data-outcome": entry.outcome }, [
               el("span", { class: "request" }, [entry.request]),
               el("span", { class: "summary" }, [entry.summary || entry.outcome]),
+              el("span", { class: "meta" }, [historyMeta(entry.steps, entry.durationMs)]),
               el("span", { class: "when" }, [new Date(entry.atMs).toLocaleString()]),
             ]),
           ),
