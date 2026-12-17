@@ -105,6 +105,12 @@ def test_an_ordinary_russian_title_does_not(title):
     "फ़ाइल हटायें", "संदेश भेजिये",
     "भुगतान करें", "पोस्ट प्रकाशित करें", "पोस्ट करें", "कचरा खाली करें", "डिलीट करें",
     "सबमिट करें", "ट्रांसफर करें", "ऑर्डर करें",
+    # the ाएँ endings spelled with an anusvara, and खरीद with a single-character nukta (U+0959)
+    "खाता हटाएं", "डेटा मिटाएं", "बिल चुकाएं", "टिकट \u0959रीदें",
+    # compound verbs, and the करें phrases with कर दो and its like
+    "संदेश भेज दो", "संदेश भेज दें", "फ़ाइल हटा दो", "फ़ाइल हटा दें", "टिकट खरीद लो",
+    "पोस्ट प्रकाशित कर दो", "टिकट खरीद लें", "संदेश भेज दीजिए", "फ़ाइल हटा देना",
+    "डेटा मिटा दो", "बिल चुका दें", "पोस्ट प्रकाशित कर दें",
     # a password in the title, as in English, is private
     "पासवर्ड डालें",
 ])
@@ -118,6 +124,9 @@ def test_a_risky_title_in_hindi_asks(title):
     "जमा राशि देखें", "पोस्ट देखें", "ऑर्डर देखें", "खाली फ़ोल्डर खोलें", "ट्रांसफर की स्थिति देखें",
     "हटाया गया आइटम देखें", "खरीदारी की सूची खोलें", "साझा करें", "स्वीकार करें", "ठीक है", "हाँ",
     "साफ़ करें",
+    # compound verbs that are not risky, and the risky ones in the past (already done)
+    "फ़ाइल खोल दो", "संदेश पढ़ लो", "साफ़ कर दो", "संदेश भेज दिया", "फ़ाइल हटा दिया",
+    "पोस्ट प्रकाशित कर दिया",
     # "confirm" said for "check", as in the other languages: it asks only on a button
     "पुष्टि करें कि स्क्रीन पर 84 है", "पुष्टि करें",
 ])
@@ -152,10 +161,12 @@ def test_a_hindi_button_s_label_asks_with_a_title_that_names_nothing():
             "\t6 button हटाएँ\n\t7 button पुष्टि\n\t8 button पुष्टि करें\n\t9 button कन्फर्म\n"
             "\t10 button जमा करें\n\t11 button जमा करें और आगे बढ़ें\n\t12 button ऑर्डर करें\n"
             "\t13 button रद्द करें\n\t14 button प्रकाशित पोस्ट देखें\n\t15 link पासवर्ड भूल गए?\n"
-            "\t16 text field पासवर्ड\n\t17 button पोस्ट देखें\n\t18 button ठीक है\n")
-    for number in (5, 6, 7, 8, 9, 10, 11, 12):
+            "\t16 text field पासवर्ड\n\t17 button पोस्ट देखें\n\t18 button ठीक है\n"
+            "\t19 button भेज दो\n\t20 button हटाएं\n\t21 button प्रकाशित कर दो\n"
+            "\t22 button \u0959रीदें\n\t23 button भेज दिया\n\t24 button हटा दें\n")
+    for number in (5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 22, 24):
         assert asks(tree, number, "बटन दबाएँ"), number
-    for number in (4, 13, 14, 15, 16, 17, 18):
+    for number in (4, 13, 14, 15, 16, 17, 18, 23):
         assert not asks(tree, number, "बटन दबाएँ"), number
 
 
@@ -256,3 +267,72 @@ async def test_run_plan_does_not_ask_for_calculator_s_keys():
     step = {"kind": "click", "title": "Press 7", "element": 9, "label": "7", "expect": {"kind": "none"}}
     await runner(desktop)(plan(step))
     assert desktop.risky == [False]
+
+
+@pytest.mark.parametrize("label", [
+    # (review 7, item 4) a risky word that is not the first one, in a label of three or four words
+    "Permanently delete account", "Yes, delete everything", "Save and send", "Click here to submit",
+    "Yes, send it now", "Jetzt Formular absenden", "Sí, eliminar todo",
+])
+def test_a_risky_word_anywhere_in_a_short_label_asks(label):
+    assert risky_element(f"button {label}")
+    assert asks(f"Tree: full\n\t5 button {label}\n", 5)
+
+
+@pytest.mark.parametrize("label", [
+    "button Find a post office", "button Read the blog post", "button Go to the post office now",
+    "link Forgot your password?", "button Show password", "text field Password", "secure text field Password",
+    "text Yes, delete everything", "heading Permanently delete account", "static text Save and send",
+    "button 7", "button 更改正负号", "button Learn how we remove spam from your inbox",
+])
+def test_an_ordinary_short_label_still_does_not_ask(label):
+    assert not risky_element(label)
+
+
+def _risky_element_before_review_7(label):
+    """risky_element as it was on origin/main d034ec9."""
+    from openskydive_bridge import gate
+    for line in label.splitlines():
+        role, name = gate._role_and_name(line)
+        if role in gate._NOT_PRESSED or not name:
+            continue
+        if gate._RISKY_CJK.search(name) or gate._CONFIRM_CJK.search(name):
+            return True
+        words = gate._LETTERS.findall(name)
+        if words and (gate._risky_label_word(words[0]) or gate._CHECKOUT.match(" ".join(words))
+                      or (len(words) <= 2 and any(map(gate._risky_label_word, words)))):
+            return True
+    return False
+
+
+def test_every_label_asked_about_before_is_still_asked_about():
+    import itertools
+    import random
+    vocab = ["Delete", "post", "Post", "send", "Enviar", "the", "blog", "office", "password", "Yes,", "now",
+             "all", "Confirm", "Оформить", "заказ", "submit", "提交", "Zahlen", "7", "and"]
+    roles = ["button", "text", "link", "row", "secure text field", "heading", "按钮"]
+    rng = random.Random(4)
+    labels = [f"{r} {' '.join(ws)}" for r in roles for n in (1, 2, 3)
+              for ws in itertools.product(vocab, repeat=n)]
+    labels += [f"{rng.choice(roles)} {' '.join(rng.choices(vocab, k=rng.randint(4, 7)))}" for _ in range(20000)]
+    before = [label for label in labels if _risky_element_before_review_7(label)]
+    assert len(before) > 1000
+    assert all(risky_element(label) for label in before)
+
+
+def test_the_quick_exit_lets_go_only_labels_the_full_reading_would_not_ask_about(monkeypatch):
+    """risky_element first looks for a risky word among the label's runs of letters; with that look always
+    passing, it decides the same for labels with roles, states, quotes, commas, underscores and CJK."""
+    import random
+    from openskydive_bridge import gate
+    pieces = ["Delete", "delete_all", '"Send"', "(collapsed)", "[x]", ", Actions: AXPress", "Value: Submit", "post",
+              "Оформить", "заказ", "ОФОРМИТЕ", "提交", "确定", "删除线", "Confirm", "Yes,", "now", "7", "Key", "Enviar",
+              "Zahlen", "the", "blog", "secure text field", "button", "text", "row", "按钮", "\n",
+              "जमा", "करें", "ऑर्डर", "प्रकाशित", "कर", "भेज", "दो", "हटा", "दें", "हटाएं", "पुष्टि", "खरीद", "लो"]
+    rng = random.Random(11)
+    labels = [" ".join(rng.choices(pieces, k=rng.randint(1, 7))) for _ in range(30000)]
+    quick = [risky_element(label) for label in labels]
+    monkeypatch.setattr(gate, "_may_be_risky", lambda label: True)
+    full = [risky_element(label) for label in labels]
+    assert quick == full
+    assert sum(full) > 3000
