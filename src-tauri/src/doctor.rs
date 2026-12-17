@@ -1,4 +1,4 @@
-//! `openSkydive --doctor [--ping]` says what the agent needs, what is missing and how to fix it.
+//! `openSkydive --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
 //! The bridge's Python reports on the runtime, the model settings and the ping; this module reads the rest.
 
 use std::ffi::OsString;
@@ -17,19 +17,43 @@ use crate::permissions::{self, tcc_services, Permission, Permissions, HELPER_BUN
 
 const FLAG: &str = "--doctor";
 const PING: &str = "--ping";
+const JSON: &str = "--json";
 /// The probe imports the agent and, with `--ping`, waits up to 20 s for the model.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(40);
 const HELPER_APP: &str = "Jiuwen CUA";
 
-/// Whether to ping the model, when the command line starts with `--doctor`.
-pub fn ping_asked(command_line: &[OsString]) -> Option<Result<bool, String>> {
+/// What `--doctor` was asked to do: ping the model, and print JSON instead of the text report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    pub ping: bool,
+    pub json: bool,
+}
+
+/// The options asked for, when the command line starts with `--doctor`.
+pub fn options(command_line: &[OsString]) -> Option<Result<Options, String>> {
     let arguments = after_flag(FLAG, command_line)?;
-    Some(match arguments.as_deref() {
-        Ok([]) => Ok(false),
-        Ok([only]) if only == PING => Ok(true),
-        Ok(other) => Err(format!("unknown arguments {other:?}. Use {FLAG}, or {FLAG} {PING}.")),
+    Some(match arguments {
+        Ok(arguments) => {
+            let mut asked = Options::default();
+            for argument in &arguments {
+                let slot = match argument.as_str() {
+                    PING => &mut asked.ping,
+                    JSON => &mut asked.json,
+                    _ => return Some(Err(usage(&arguments))),
+                };
+                if *slot {
+                    return Some(Err(usage(&arguments)));
+                }
+                *slot = true;
+            }
+            Ok(asked)
+        }
         Err(bad) => Err(format!("this argument is not valid Unicode: {bad:?}")),
     })
+}
+
+fn usage(arguments: &[String]) -> String {
+    format!("unknown arguments {arguments:?}. Use {FLAG}, {FLAG} {PING}, {FLAG} {JSON}, or {FLAG} {PING} {JSON}.")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +114,16 @@ pub enum Status {
     Ok,
     Missing,
     Warn,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Missing => "missing",
+            Status::Warn => "warn",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,12 +250,7 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
 pub fn report(lines: &[Line], ping_asked: bool) -> (String, bool) {
     let mut text = String::from("openSkydive setup check\n");
     for check in lines {
-        let status = match check.status {
-            Status::Ok => "ok",
-            Status::Missing => "missing",
-            Status::Warn => "warn",
-        };
-        let _ = writeln!(text, "{status:<8} {}", check.text);
+        let _ = writeln!(text, "{:<8} {}", check.status.name(), check.text);
     }
     let fixes: Vec<&String> = lines.iter().filter_map(|check| check.fix.as_ref()).collect();
     if fixes.is_empty() {
@@ -235,7 +264,30 @@ pub fn report(lines: &[Line], ping_asked: bool) -> (String, bool) {
     if !ping_asked {
         let _ = writeln!(text, "\nAdd {PING} to send the model one short request.");
     }
-    (text, lines.iter().all(|check| check.status != Status::Missing))
+    (text, healthy(lines))
+}
+
+fn healthy(lines: &[Line]) -> bool {
+    lines.iter().all(|check| check.status != Status::Missing)
+}
+
+/// The same checks as one JSON object for scripts, and whether everything the agent needs is in place.
+/// Built from the same lines as the text report, which never carry a key's value, only its name and source.
+pub fn json_report(lines: &[Line]) -> (String, bool) {
+    let checks: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|check| {
+            serde_json::json!({
+                "status": check.status.name(),
+                "text": check.text,
+                "fix": check.fix,
+            })
+        })
+        .collect();
+    let healthy = healthy(lines);
+    let mut text = serde_json::json!({ "healthy": healthy, "checks": checks }).to_string();
+    text.push('\n');
+    (text, healthy)
 }
 
 /// The probe's JSON line, among whatever else the runtime printed.
@@ -265,18 +317,19 @@ fn probe(bridge_dir: &Path, model: &ModelRef, key: Option<(&str, String)>, ping:
 }
 
 /// Checks the setup for `model`, prints the report and returns the exit code this process should end with.
-pub fn check(bridge_dir: &Path, model: &ModelRef, ping: bool) -> i32 {
+pub fn check(bridge_dir: &Path, model: &ModelRef, asked: Options) -> i32 {
     let variable = key_variable(&model.provider);
     let found = variable.and_then(|name| keys::locate_key(name, &login_env::lookup, &SystemVault));
     let facts = Facts {
         desktop: desktop(bridge_dir),
         model: model.clone(),
         key: variable.map(|name| (name, found.as_ref().map(|(_, source)| *source))),
-        probe: probe(bridge_dir, model, variable.zip(found.map(|(value, _)| value)), ping),
-        ping_asked: ping,
+        probe: probe(bridge_dir, model, variable.zip(found.map(|(value, _)| value)), asked.ping),
+        ping_asked: asked.ping,
         checkout: bridge_dir.join(".venv").is_dir(),
     };
-    let (text, healthy) = report(&lines(&facts), ping);
+    let checks = lines(&facts);
+    let (text, healthy) = if asked.json { json_report(&checks) } else { report(&checks, asked.ping) };
     print!("{text}");
     if healthy {
         0

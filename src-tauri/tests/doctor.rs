@@ -47,18 +47,39 @@ fn fixes(facts: &Facts) -> Vec<String> {
 
 #[test]
 fn only_the_doctor_flag_starts_the_check_and_ping_is_opt_in() {
-    assert_eq!(ping_asked(&words(&["--doctor"])), Some(Ok(false)));
-    assert_eq!(ping_asked(&words(&["--doctor", "--ping"])), Some(Ok(true)));
-    assert_eq!(ping_asked(&words(&["--mcp"])), None);
-    assert_eq!(ping_asked(&[]), None);
+    assert_eq!(options(&words(&["--doctor"])), Some(Ok(Options::default())));
+    assert_eq!(
+        options(&words(&["--doctor", "--ping"])),
+        Some(Ok(Options { ping: true, json: false }))
+    );
+    assert_eq!(options(&words(&["--mcp"])), None);
+    assert_eq!(options(&[]), None);
+}
+
+#[test]
+fn json_is_opt_in_and_combines_with_ping_in_either_order() {
+    assert_eq!(
+        options(&words(&["--doctor", "--json"])),
+        Some(Ok(Options { ping: false, json: true }))
+    );
+    let both = Some(Ok(Options { ping: true, json: true }));
+    assert_eq!(options(&words(&["--doctor", "--ping", "--json"])), both);
+    assert_eq!(options(&words(&["--doctor", "--json", "--ping"])), both);
 }
 
 #[test]
 fn anything_else_after_the_flag_is_refused_with_the_usage() {
-    let Some(Err(message)) = ping_asked(&words(&["--doctor", "--pong"])) else {
-        panic!("expected a refusal");
-    };
-    assert!(message.contains("--doctor --ping"), "{message}");
+    for arguments in [
+        vec!["--doctor", "--pong"],
+        vec!["--doctor", "--json", "--json"],
+        vec!["--doctor", "--ping", "--ping"],
+        vec!["--doctor", "--json", "--pong"],
+    ] {
+        let Some(Err(message)) = options(&words(&arguments)) else {
+            panic!("expected a refusal for {arguments:?}");
+        };
+        assert!(message.contains("--doctor --ping --json"), "{message}");
+    }
 }
 
 #[test]
@@ -80,6 +101,45 @@ fn a_complete_setup_passes_and_names_where_the_key_was_found_without_its_value()
     assert!(text.contains("Everything openSkydive needs is in place."), "{text}");
     assert!(text.contains("Add --ping"), "{text}");
     assert!(!text.contains("To fix"), "{text}");
+}
+
+#[test]
+fn the_json_report_is_one_object_with_the_same_checks_and_fixes_as_the_text() {
+    let facts = Facts {
+        desktop: Desktop::Linux(LinuxSession::NoDisplay),
+        key: Some(("OPENROUTER_API_KEY", None)),
+        ..facts()
+    };
+    let checks = lines(&facts);
+    let (text, healthy) = json_report(&checks);
+    assert!(!healthy);
+    assert_eq!(report(&checks, false).1, healthy);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["healthy"], false);
+    let reported = parsed["checks"].as_array().unwrap();
+    assert_eq!(reported.len(), checks.len());
+    for (reported, check) in reported.iter().zip(&checks) {
+        assert_eq!(reported["text"], check.text);
+        assert_eq!(reported["fix"], serde_json::json!(check.fix));
+    }
+    let statuses: Vec<&str> = reported.iter().map(|check| check["status"].as_str().unwrap()).collect();
+    assert_eq!(statuses, ["warn", "ok", "missing", "ok"]);
+    let key = reported
+        .iter()
+        .find(|check| check["text"].as_str().unwrap().contains("OPENROUTER_API_KEY"))
+        .unwrap();
+    assert!(key["fix"].as_str().unwrap().contains("set the OPENROUTER_API_KEY environment variable"), "{key}");
+    assert_eq!(reported[0]["fix"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_healthy_json_report_says_so() {
+    let (text, healthy) = json_report(&lines(&facts()));
+    assert!(healthy);
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["healthy"], true);
+    assert!(parsed["checks"].as_array().unwrap().iter().all(|check| check["status"] == "ok"), "{text}");
 }
 
 #[test]
@@ -340,6 +400,46 @@ mod binary {
         assert_eq!(output.status.code(), Some(1), "{text}");
         assert!(text.contains("missing  Agent runtime: not found or not working at"), "{text}");
         assert!(text.contains("Reinstall openSkydive"), "{text}");
+    }
+
+    #[test]
+    fn json_prints_one_object_exits_zero_and_never_prints_the_key() {
+        let bridge = bridge(r#"{"runtime":null,"model":null,"ping":{"ok":true,"reason":""}}"#);
+        let output = doctor(bridge.path(), &["--doctor", "--json", "--ping"]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(!text.contains("sk-never-printed"), "{text}");
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["healthy"], true);
+        let checks = parsed["checks"].as_array().unwrap();
+        assert!(checks.iter().all(|check| check["status"] != "missing"), "{text}");
+        assert!(
+            checks.iter().any(|check| check["text"] == "Model key: OPENROUTER_API_KEY found in the environment"),
+            "{text}"
+        );
+        assert!(checks.iter().any(|check| check["text"] == "Model reply: openrouter/a/b answered"), "{text}");
+        let seen = std::fs::read_to_string(bridge.path().join("seen")).unwrap();
+        assert_eq!(seen.trim(), "-m openskydive_bridge.doctor --ping openrouter a/b key");
+    }
+
+    #[test]
+    fn json_exits_non_zero_with_the_fix_when_something_is_missing() {
+        let bridge = bridge(r#"{"runtime":"computer_use_agent does not load","model":null,"ping":null}"#);
+        let output = doctor(bridge.path(), &["--doctor", "--json"]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert!(!text.contains("sk-never-printed"), "{text}");
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["healthy"], false);
+        let runtime = parsed["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["status"] == "missing")
+            .unwrap();
+        assert_eq!(runtime["text"], "Agent runtime: computer_use_agent does not load");
+        assert_eq!(runtime["fix"], "Run scripts/start.sh once to set up the agent.");
     }
 
     #[test]

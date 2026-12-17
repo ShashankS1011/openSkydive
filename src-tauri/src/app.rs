@@ -1111,9 +1111,9 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
 /// Checks the setup and exits instead of starting the app when the command line starts with `--doctor`.
 fn check_setup_if_asked(context: &tauri::Context) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let ping = match crate::doctor::ping_asked(&command_line) {
+    let asked = match crate::doctor::options(&command_line) {
         None => return,
-        Some(Ok(ping)) => ping,
+        Some(Ok(asked)) => asked,
         Some(Err(message)) => {
             eprintln!("openSkydive --doctor: {message}");
             std::process::exit(2);
@@ -1125,7 +1125,7 @@ fn check_setup_if_asked(context: &tauri::Context) {
     let (config, _) = crate::dev_home::folders(home.as_deref(), platform.clone(), platform);
     let settings = FileStore::new(config.join("settings.json")).load();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
-    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, ping));
+    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, asked));
 }
 
 pub fn run() {
