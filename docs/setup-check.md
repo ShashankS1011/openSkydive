@@ -12,10 +12,12 @@ Add `--ping` to send the chosen model one short request as well. The request use
 account, so the check sends it only when asked.
 
 Add `--json` to print the same checks as one JSON object instead of the text report, for scripts and coding
-agents: `{"healthy":false,"checks":[{"status":"missing","text":"…","fix":"…"}]}`. Each check has a `status`
-(`ok`, `missing` or `warn`), its `text`, and a `fix` (or `null` when there is nothing to do). The exit code is
-the same as the text report's, and key values are never printed. `--json` and `--ping` combine:
-`--doctor --ping --json`.
+agents: `{"healthy":false,"checks":[{"name":"model_key","status":"missing","text":"…","fix":"…"}]}`. Each check
+has a stable `name` to match on, a `status` (`ok`, `missing` or `warn`), its `text`, and a `fix` (or `null` when
+there is nothing to do). The names are `accessibility_permission` and `screen_recording_permission` on macOS
+(or `permissions` when they cannot be checked), `desktop_session` on Linux, and `model`, `model_key`,
+`agent_runtime` and, with `--ping`, `model_reply`. The exit code is the same as the text report's, and key values
+are never printed. `--json` and `--ping` combine: `--doctor --ping --json`.
 
 | Installed from | Command |
 | --- | --- |

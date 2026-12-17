@@ -128,18 +128,20 @@ impl Status {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
+    /// A stable name scripts can match on, whatever the wording of `text` becomes.
+    pub name: &'static str,
     pub status: Status,
     pub text: String,
     pub fix: Option<String>,
 }
 
-fn line(status: Status, text: String, fix: Option<String>) -> Line {
-    Line { status, text, fix }
+fn line(name: &'static str, status: Status, text: String, fix: Option<String>) -> Line {
+    Line { name, status, text, fix }
 }
 
-fn permission(name: &str, granted: bool, pane: &str, which: Permission) -> Line {
+fn permission(name: &'static str, label: &str, granted: bool, pane: &str, which: Permission) -> Line {
     if granted {
-        return line(Status::Ok, format!("{name}: on for the agent's helper, {HELPER_APP}"), None);
+        return line(name, Status::Ok, format!("{label}: on for the agent's helper, {HELPER_APP}"), None);
     }
     let reset: Vec<String> = tcc_services(which)
         .iter()
@@ -151,29 +153,44 @@ fn permission(name: &str, granted: bool, pane: &str, which: Permission) -> Line 
          another copy of {HELPER_APP}: run `{}`, then turn it on again.",
         reset.join(" && ")
     );
-    line(Status::Missing, format!("{name}: off for the agent's helper, {HELPER_APP}"), Some(fix))
+    line(name, Status::Missing, format!("{label}: off for the agent's helper, {HELPER_APP}"), Some(fix))
 }
 
 fn desktop_lines(desktop: &Desktop) -> Vec<Line> {
     match desktop {
         Desktop::MacOs(Ok(granted)) => vec![
-            permission("Accessibility", granted.accessibility, "Accessibility", Permission::Accessibility),
             permission(
+                "accessibility_permission",
+                "Accessibility",
+                granted.accessibility,
+                "Accessibility",
+                Permission::Accessibility,
+            ),
+            permission(
+                "screen_recording_permission",
                 "Screen Recording",
                 granted.screen,
                 "Screen & System Audio Recording",
                 Permission::Screen,
             ),
         ],
-        Desktop::MacOs(Err(error)) => vec![line(Status::Warn, format!("Permissions: {error}"), None)],
-        Desktop::Linux(LinuxSession::X11) => vec![line(Status::Ok, "Desktop session: X11".into(), None)],
+        Desktop::MacOs(Err(error)) => vec![line("permissions", Status::Warn, format!("Permissions: {error}"), None)],
+        Desktop::Linux(LinuxSession::X11) => {
+            vec![line("desktop_session", Status::Ok, "Desktop session: X11".into(), None)]
+        }
         Desktop::Linux(LinuxSession::Wayland) => vec![line(
+            "desktop_session",
             Status::Missing,
             "Desktop session: Wayland, where the agent can't take screenshots, click or type".into(),
             Some("Log out and pick an X11 session (\"GNOME on Xorg\" or \"Plasma (X11)\") at the login screen.".into()),
         )],
         Desktop::Linux(LinuxSession::NoDisplay) => {
-            vec![line(Status::Warn, "Desktop session: no display found in this terminal".into(), None)]
+            vec![line(
+                "desktop_session",
+                Status::Warn,
+                "Desktop session: no display found in this terminal".into(),
+                None,
+            )]
         }
         Desktop::Windows => vec![],
     }
@@ -182,24 +199,26 @@ fn desktop_lines(desktop: &Desktop) -> Vec<Line> {
 fn model_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     match probe.as_ref().ok().and_then(|p| p.model.as_ref()) {
         Some(problem) => line(
+            "model",
             Status::Missing,
             format!("Model: {model}: {problem}"),
             Some("Pick a model in Settings → Models.".into()),
         ),
-        None => line(Status::Ok, format!("Model: {model}"), None),
+        None => line("model", Status::Ok, format!("Model: {model}"), None),
     }
 }
 
 fn key_line(provider: &str, key: Option<(&str, Option<KeySource>)>) -> Line {
     match key {
-        None => line(Status::Ok, format!("Model key: {provider} needs none"), None),
+        None => line("model_key", Status::Ok, format!("Model key: {provider} needs none"), None),
         Some((variable, Some(KeySource::Environment))) => {
-            line(Status::Ok, format!("Model key: {variable} found in the environment"), None)
+            line("model_key", Status::Ok, format!("Model key: {variable} found in the environment"), None)
         }
         Some((variable, Some(KeySource::Keychain))) => {
-            line(Status::Ok, format!("Model key: {variable} found in the keychain"), None)
+            line("model_key", Status::Ok, format!("Model key: {variable} found in the keychain"), None)
         }
         Some((variable, None)) => line(
+            "model_key",
             Status::Missing,
             format!("Model key: {variable} not found in the keychain or the environment"),
             Some(format!(
@@ -220,17 +239,32 @@ fn runtime_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
         "Reinstall openSkydive from the latest release."
     };
     match problem {
-        Some(problem) => line(Status::Missing, format!("Agent runtime: {problem}"), Some(fix.into())),
-        None => line(Status::Ok, "Agent runtime: ready".into(), None),
+        Some(problem) => line("agent_runtime", Status::Missing, format!("Agent runtime: {problem}"), Some(fix.into())),
+        None => line("agent_runtime", Status::Ok, "Agent runtime: ready".into(), None),
     }
 }
 
 fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     match probe.as_ref().map(|p| p.ping.as_ref()) {
-        Err(_) => line(Status::Warn, "Model reply: not tried, the agent runtime did not start".into(), None),
-        Ok(None) => line(Status::Warn, "Model reply: not tried until the model and its key are set".into(), None),
-        Ok(Some(ping)) if ping.ok => line(Status::Ok, format!("Model reply: {model} answered"), None),
-        Ok(Some(ping)) => line(Status::Missing, format!("Model reply: {}", ping.reason), Some(ping.reason.clone())),
+        Err(_) => line(
+            "model_reply",
+            Status::Warn,
+            "Model reply: not tried, the agent runtime did not start".into(),
+            None,
+        ),
+        Ok(None) => line(
+            "model_reply",
+            Status::Warn,
+            "Model reply: not tried until the model and its key are set".into(),
+            None,
+        ),
+        Ok(Some(ping)) if ping.ok => line("model_reply", Status::Ok, format!("Model reply: {model} answered"), None),
+        Ok(Some(ping)) => line(
+            "model_reply",
+            Status::Missing,
+            format!("Model reply: {}", ping.reason),
+            Some(ping.reason.clone()),
+        ),
     }
 }
 
@@ -278,6 +312,7 @@ pub fn json_report(lines: &[Line]) -> (String, bool) {
         .iter()
         .map(|check| {
             serde_json::json!({
+                "name": check.name,
                 "status": check.status.name(),
                 "text": check.text,
                 "fix": check.fix,

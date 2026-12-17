@@ -120,15 +120,16 @@ fn the_json_report_is_one_object_with_the_same_checks_and_fixes_as_the_text() {
     let reported = parsed["checks"].as_array().unwrap();
     assert_eq!(reported.len(), checks.len());
     for (reported, check) in reported.iter().zip(&checks) {
+        assert_eq!(reported["name"], check.name);
         assert_eq!(reported["text"], check.text);
         assert_eq!(reported["fix"], serde_json::json!(check.fix));
     }
+    let names: Vec<&str> = reported.iter().map(|check| check["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["desktop_session", "model", "model_key", "agent_runtime"]);
     let statuses: Vec<&str> = reported.iter().map(|check| check["status"].as_str().unwrap()).collect();
     assert_eq!(statuses, ["warn", "ok", "missing", "ok"]);
-    let key = reported
-        .iter()
-        .find(|check| check["text"].as_str().unwrap().contains("OPENROUTER_API_KEY"))
-        .unwrap();
+    let key = reported.iter().find(|check| check["name"] == "model_key").unwrap();
+    assert!(key["text"].as_str().unwrap().contains("OPENROUTER_API_KEY"), "{key}");
     assert!(key["fix"].as_str().unwrap().contains("set the OPENROUTER_API_KEY environment variable"), "{key}");
     assert_eq!(reported[0]["fix"], serde_json::Value::Null);
 }
@@ -139,7 +140,45 @@ fn a_healthy_json_report_says_so() {
     assert!(healthy);
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["healthy"], true);
-    assert!(parsed["checks"].as_array().unwrap().iter().all(|check| check["status"] == "ok"), "{text}");
+    let checks = parsed["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|check| check["status"] == "ok"), "{text}");
+    let names: Vec<&str> = checks.iter().map(|check| check["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["accessibility_permission", "screen_recording_permission", "model", "model_key", "agent_runtime"]
+    );
+}
+
+#[test]
+fn every_json_check_has_a_stable_name_scripts_can_match_on() {
+    let facts = Facts {
+        ping_asked: true,
+        ..facts()
+    };
+    let (text, _) = json_report(&lines(&facts));
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&str> = parsed["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "accessibility_permission",
+            "screen_recording_permission",
+            "model",
+            "model_key",
+            "agent_runtime",
+            "model_reply"
+        ]
+    );
+    let unchecked = Facts {
+        desktop: Desktop::MacOs(Err("Couldn't check permissions.".into())),
+        ..facts()
+    };
+    assert_eq!(lines(&unchecked)[0].name, "permissions");
 }
 
 #[test]
@@ -415,10 +454,13 @@ mod binary {
         let checks = parsed["checks"].as_array().unwrap();
         assert!(checks.iter().all(|check| check["status"] != "missing"), "{text}");
         assert!(
-            checks.iter().any(|check| check["text"] == "Model key: OPENROUTER_API_KEY found in the environment"),
+            checks.iter().all(|check| check["name"].as_str().is_some_and(|name| !name.is_empty())),
             "{text}"
         );
-        assert!(checks.iter().any(|check| check["text"] == "Model reply: openrouter/a/b answered"), "{text}");
+        let key = checks.iter().find(|check| check["name"] == "model_key").unwrap();
+        assert_eq!(key["text"], "Model key: OPENROUTER_API_KEY found in the environment");
+        let reply = checks.iter().find(|check| check["name"] == "model_reply").unwrap();
+        assert_eq!(reply["text"], "Model reply: openrouter/a/b answered");
         let seen = std::fs::read_to_string(bridge.path().join("seen")).unwrap();
         assert_eq!(seen.trim(), "-m openskydive_bridge.doctor --ping openrouter a/b key");
     }
@@ -436,8 +478,9 @@ mod binary {
             .as_array()
             .unwrap()
             .iter()
-            .find(|check| check["status"] == "missing")
+            .find(|check| check["name"] == "agent_runtime")
             .unwrap();
+        assert_eq!(runtime["status"], "missing");
         assert_eq!(runtime["text"], "Agent runtime: computer_use_agent does not load");
         assert_eq!(runtime["fix"], "Run scripts/start.sh once to set up the agent.");
     }
