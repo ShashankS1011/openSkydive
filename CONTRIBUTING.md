@@ -53,7 +53,8 @@ request can merge:
 | `bridge` | `pytest` in `bridge` | `bridge/.venv/bin/python -m pytest bridge/tests/test_gate.py -q` |
 | `actionlint` | the workflow files in `.github/workflows` | CI only |
 
-CI does not run on draft pull requests. Mark yours ready for review when you want the checks.
+CI does not run on draft pull requests. Mark yours ready for review when you want the checks. Until your first
+pull request is merged, the checks on a pull request from a fork start after a maintainer approves the run.
 
 `scripts/test-live.sh` runs the real agent and model in Dry run. It needs `OPENROUTER_API_KEY`, the macOS
 permissions and a few cents of credit. It is optional; say in the pull request whether you ran it.
@@ -136,10 +137,14 @@ describe the tool in the README's [MCP section](README.md#use-it-from-other-agen
 ## Pull requests
 
 - **One change per pull request.** Two fixes are two pull requests.
+- **Keep it small.** Aim for under 300 changed lines of code. Tests, docs and generated files such as lock
+  files are not counted. Above 500, say in the description why it is one pull request.
 - **Title:** `[Fix]`, `[Feat]`, `[Docs]`, `[CI]` or `[Chore]`, then what changes for the user, for example
   `[Fix] Grey out the mic and say so when voice is not available`. Pull requests are squash-merged, so the
   title becomes the commit on `main`.
-- **Fill in the template.** Start with why: the problem, and who has it.
+- **Fill in the template.** Start with why: the problem, and who has it. The `pr-text` check reads the title
+  and the description and lists what is still missing. Edit them and it runs again. It does not block a
+  merge.
 - **A fix comes with a test** that fails without it.
 - **Anything you can see** comes with a before and after picture or clip.
 - **Licence.** Contributions are licensed under [Apache-2.0](LICENSE). No sign-off line is needed.

@@ -609,7 +609,7 @@ describe("a question's picture", () => {
   const images = (): HTMLImageElement[] => [...root.querySelectorAll("img")];
   /** The question's own buttons, in the panel or the pill. */
   const buttons = (): string[] =>
-    [...root.querySelectorAll("[data-part=ask] button, [data-part=pill] button")].map(
+    [...root.querySelectorAll("[data-part=ask] .actions button, [data-part=pill] button")].map(
       (b) => b.textContent?.trim() || (b.getAttribute("aria-label") ?? ""),
     );
   const missing = (): HTMLElement | null => root.querySelector<HTMLElement>("[data-part=picture-missing]");
@@ -642,11 +642,11 @@ describe("a question's picture", () => {
         hidden = now;
         if (!now) shown.forEach((run) => run());
       },
-      /** Places each part, by selector, at [top, bottom]; the panel's scroll area is `body`, its buttons `actions`. */
+      /** Places each part, by selector, at [top, bottom]; the panel's scroll area is `body`, the question's pinned footer `actions`. */
       place(parts: Record<string, [number, number]>): void {
         const selectors: Record<string, string> = {
           body: "[data-part=panel-body]",
-          actions: "[data-part=ask] > .actions",
+          actions: "[data-part=ask-foot]",
           question: "[data-part=question]",
           picture: "[data-part=ask] img",
           screenText: "[data-part=screen-text]",
@@ -946,6 +946,293 @@ describe("a question's picture", () => {
     show(state([...working, ask(PNG), { type: "ui/close" }]));
     expect(inPanel?.isConnected).toBe(false);
     expect(inPanel?.hasAttribute("src")).toBe(false);
+  });
+
+  describe("taller than the panel: the scroll hint and Show the rest", () => {
+    const SCREEN = ["Invoices", "Row 3 · Paid"];
+    const HINT = "Scroll down to see the whole question; Take over appears once you have.";
+    const takeOver = (extra: Record<string, unknown> = {}): OverlayInput =>
+      ask(PNG, { allow: "Take over", screen_text: SCREEN, ...extra });
+    const hint = (): HTMLElement | null => root.querySelector<HTMLElement>("[data-part=scroll-hint]");
+    const showRest = (): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>("[data-part=show-rest]");
+    const seenIntents = (): Intent[] => intents.filter((intent) => intent.type === "seen");
+
+    /**
+     * The panel body as a scroll area 300 px tall over `height` px of content, its footer (hint and buttons) pinned
+     * over its bottom 60 px. Setting `scrollTop` clamps as a browser does, and moves nothing until `follow()`.
+     */
+    function scrollArea(height: number): { body: HTMLElement; follow: (parts: Record<string, [number, number]>) => void } {
+      const body = root.querySelector("[data-part=panel-body]") as HTMLElement;
+      let top = 0;
+      Object.defineProperty(body, "clientHeight", { value: 300, configurable: true });
+      Object.defineProperty(body, "scrollHeight", { value: height, configurable: true });
+      Object.defineProperty(body, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (to: number) => void (top = Math.max(0, Math.min(height - 300, to))),
+      });
+      Object.defineProperty(root.querySelector("[data-part=ask-foot]"), "offsetHeight", { value: 60, configurable: true });
+      return {
+        body,
+        /** Lays the parts out at the current scroll position, then the browser's scroll event comes. */
+        follow(parts) {
+          const moved = Object.fromEntries(Object.entries(parts).map(([name, [a, b]]) => [name, [a - top, b - top]]));
+          sight.place({ body: [0, 300], actions: [240, 300], ...moved } as Record<string, [number, number]>);
+          sight.scroll();
+        },
+      };
+    }
+    const PARTS: Record<string, [number, number]> = { question: [10, 120], picture: [130, 430], screenText: [440, 500] };
+
+    /** A question whose picture is drawn and looked at once, at the top: only the question is seen. */
+    function tall(height = 560, extra: Record<string, unknown> = {}): ReturnType<typeof live> & ReturnType<typeof scrollArea> {
+      const view = live([...working, takeOver(extra)]);
+      load(images()[0], 480, 600);
+      const area = scrollArea(height);
+      sight.place({ body: [0, 300], actions: [240, 300], ...PARTS });
+      sight.look();
+      return { ...view, ...area };
+    }
+
+    it("says to scroll while Allow is withheld for parts not yet in view, and offers Show the rest", () => {
+      const view = tall();
+      expect(view.current().confirm?.seen).toEqual(["question"]);
+      expect(buttons()).toEqual(["Skip"]);
+      expect(hint()?.textContent).toContain(HINT);
+      expect(showRest()?.textContent).toBe("Show the rest");
+      expect(showRest()?.disabled).toBe(false);
+      // Near the question's buttons: in the same pinned footer, above them.
+      const foot = root.querySelector("[data-part=ask-foot]") as HTMLElement;
+      expect(foot.contains(hint())).toBe(true);
+      expect(foot.firstElementChild).toBe(hint());
+    });
+
+    it("names the question's own allow button, not Take over", () => {
+      tall(560, { allow: "Start clicking" });
+      expect(buttons()).toEqual(["Skip"]);
+      expect(hint()?.textContent).toContain("Scroll down to see the whole question; Start clicking appears once you have.");
+      expect(hint()?.textContent).not.toContain("Take over");
+    });
+
+    it("says nothing before the parts were first looked for, as right after the picture is drawn", () => {
+      live([...working, takeOver()]);
+      load(images()[0], 480, 600);
+      expect(buttons()).toEqual(["Skip"]);
+      expect(hint()).toBeNull();
+    });
+
+    it("scrolls towards what is not seen, a page at most, reports nothing seen by itself, and goes once Allow is offered", () => {
+      const view = tall();
+      const before = seenIntents().length;
+      showRest()?.click();
+      // Scrolled down until the picture's bottom is 8 px inside the visible band (430 - 240 + 8), within one page
+      // (300 - 60 covered - 24 kept); but nothing moved into view yet as far as the view knows: only the visibility
+      // check, on the scroll event, decides what was seen.
+      expect(view.body.scrollTop).toBe(198);
+      expect(seenIntents()).toHaveLength(before);
+      expect(view.current().confirm?.seen).toEqual(["question"]);
+      expect(buttons()).toEqual(["Skip"]);
+      view.follow(PARTS);
+      expect(view.current().confirm?.seen).toEqual(["question", "picture"]);
+      expect(hint()).not.toBeNull();
+      showRest()?.click();
+      expect(view.body.scrollTop).toBe(260);
+      expect(view.current().confirm?.seen).toEqual(["question", "picture"]);
+      view.follow(PARTS);
+      expect(view.current().confirm?.seen).toEqual(["question", "picture", "screenText"]);
+      expect(buttons()).toEqual(["Take over", "Skip"]);
+      expect(hint()).toBeNull();
+      expect(showRest()).toBeNull();
+    });
+
+    it("never puts Show the rest where Take over appears, however often it is pressed", () => {
+      const view = tall();
+      const pressed: HTMLButtonElement[] = [];
+      for (let i = 0; i < 10 && showRest() !== null; i += 1) {
+        const rest = showRest() as HTMLButtonElement;
+        // Its own line, above the answer buttons, at the far end from the first answer button; never in their row.
+        expect(rest.parentElement).toBe(hint());
+        expect(hint()?.lastElementChild).toBe(rest);
+        expect(rest.closest(".actions")).toBeNull();
+        expect(hint()?.nextElementSibling).toBe(root.querySelector("[data-part=ask-foot] > .actions"));
+        pressed.push(rest);
+        rest.click();
+        view.follow(PARTS);
+      }
+      const allow = button("Take over");
+      expect(pressed.length).toBeGreaterThan(0);
+      for (const rest of pressed) {
+        expect(rest).not.toBe(allow);
+        expect(rest.isConnected).toBe(false);
+      }
+      // Take over takes the first slot of the buttons row, which Show the rest never had: the line Show the rest was in
+      // is gone, so what is now where it was is not Take over.
+      expect(allow.parentElement?.firstElementChild).toBe(allow);
+      expect(root.querySelector("[data-part=ask-foot]")?.firstElementChild).toBe(allow.parentElement);
+    });
+
+    it("after a jump to the bottom past parts not seen, says to scroll up and scrolls up to them", () => {
+      // A question longer than the area, then a jump straight to the bottom: the question's end and the picture's top
+      // were never in view, so Allow stays away; they are above, so the hint and the button go up.
+      const view = live([...working, takeOver()]);
+      load(images()[0], 480, 600);
+      const area = scrollArea(1120);
+      const parts: Record<string, [number, number]> = { question: [10, 280], picture: [290, 990], screenText: [1000, 1060] };
+      area.follow(parts);
+      sight.look();
+      expect(hint()?.textContent).toContain("Scroll down to see the whole question;");
+      area.body.scrollTop = 10_000;
+      area.follow(parts);
+      expect(area.body.scrollTop).toBe(820);
+      expect(view.current().confirm?.seen).toEqual(["screenText"]);
+      expect(buttons()).toEqual(["Skip"]);
+      expect(hint()?.textContent).toContain("Scroll up to see the whole question; Take over appears once you have.");
+      expect(showRest()?.disabled).toBe(false);
+      const tops: number[] = [];
+      for (let i = 0; i < 10 && showRest() !== null; i += 1) {
+        const before = seenIntents().length;
+        const rest = showRest() as HTMLButtonElement;
+        expect(rest.parentElement).toBe(hint());
+        rest.click();
+        // Up by one page at most (240 visible - 24 kept), and nothing reported seen by the press itself.
+        expect(seenIntents()).toHaveLength(before);
+        tops.push(area.body.scrollTop);
+        area.follow(parts);
+      }
+      expect(tops).toEqual([604, 388, 172]);
+      expect(view.current().confirm?.seen).toEqual(["screenText", "picture", "question"]);
+      expect(buttons()).toEqual(["Take over", "Skip"]);
+      expect(showRest()).toBeNull();
+    });
+
+    it("cannot be pressed when nothing can scroll towards a part not seen", () => {
+      // The text is under the footer and the area cannot scroll: the button can bring nothing into view.
+      const view = live([...working, takeOver()]);
+      load(images()[0], 480, 600);
+      scrollArea(300);
+      sight.place({ body: [0, 300], actions: [240, 300], question: [10, 100], picture: [110, 230], screenText: [235, 290] });
+      sight.look();
+      expect(view.current().confirm?.seen).toEqual(["picture", "question"]);
+      expect(hint()).not.toBeNull();
+      expect(showRest()?.disabled).toBe(true);
+      expect(hint()?.textContent).toContain("Scroll to see the whole question;");
+    });
+
+    it("counts nothing seen while the footer covers the whole visible area", () => {
+      const view = live([...working, takeOver()]);
+      load(images()[0], 480, 600);
+      sight.place({ body: [0, 300], actions: [0, 300], ...PARTS });
+      sight.look();
+      sight.scroll();
+      expect(view.current().confirm?.seen).toEqual([]);
+      // A footer taller than the area, starting above it, covers it all too.
+      sight.place({ actions: [-40, 300] });
+      sight.scroll();
+      expect(view.current().confirm?.seen).toEqual([]);
+      expect(buttons()).toEqual(["Skip"]);
+    });
+
+    it("says nothing when the whole question fits and Take over is offered at once", () => {
+      live([...working, takeOver()]);
+      load(images()[0], 480, 300);
+      allInView();
+      sight.place({ screenText: [410, 500] });
+      sight.scroll();
+      expect(buttons()).toEqual(["Take over", "Skip"]);
+      expect(hint()).toBeNull();
+    });
+
+    it("says nothing for a question without a picture, or one whose picture could not be shown", () => {
+      show(state([...working, ask(), { type: "ui/open" }]));
+      expect(button("Allow")).toBeDefined();
+      expect(hint()).toBeNull();
+      live([...working, takeOver()]);
+      images()[0]?.dispatchEvent(new Event("error"));
+      sight.place({ body: [0, 300], actions: [240, 300] });
+      sight.look();
+      sight.scroll();
+      expect(buttons()).toEqual(["Skip"]);
+      expect(hint()).toBeNull();
+    });
+
+    it("says nothing while the page cannot be seen, and says it again once it can", () => {
+      const view = tall();
+      expect(hint()).not.toBeNull();
+      sight.setHidden(true);
+      view.handle({ type: "ui/tick", at: 5_000 });
+      expect(hint()).toBeNull();
+      sight.setHidden(false);
+      expect(view.current().confirm?.seen).toEqual(["question"]);
+      expect(hint()).not.toBeNull();
+    });
+
+    it("says nothing on a hidden page even after a look, since Allow is withheld only for being hidden", () => {
+      const view = live([...working, takeOver()]);
+      load(images()[0], 480, 600);
+      sight.setHidden(true);
+      sight.place({ body: [0, 300], actions: [240, 300], ...PARTS });
+      sight.look();
+      sight.scroll();
+      expect(view.current().confirm?.seen).toEqual([]);
+      expect(hint()).toBeNull();
+    });
+  });
+
+  describe("an earlier request in the history, while a question is open", () => {
+    const LONG = `Open the ledger, ${"find every unpaid invoice from last quarter and mark it, ".repeat(6)}then tell me`;
+    const LONG_QUESTION = `${QUESTION}\n${"Only inside the outline. ".repeat(12)}`;
+    const followed = (inputs: OverlayInput[]): OverlayInput[] => [
+      { type: "ui/open" },
+      { type: "ui/submit", task: "t1", text: LONG, at: 0 },
+      { type: "done", task: "t1", summary: "Marked 4", steps: 3 },
+      { type: "ui/open" },
+      { type: "ui/submit", task: "t2", text: "Now click the lit cell", at: 1 },
+      // A follow-up stays in the conversation's task.
+      { type: "step", task: "t1", n: 1, title: "Watching the window", dry: false },
+      ...inputs,
+    ];
+    const request = (): HTMLElement => root.querySelector("[data-part=turns] .turn-request") as HTMLElement;
+    const more = (): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>("[data-part=turn-more]");
+    /** jsdom lays nothing out: a folded request is made to report itself cut off, as two lines of a long one are. */
+    const cutOff = (node: HTMLElement): void => {
+      Object.defineProperty(node, "scrollHeight", { configurable: true, get: () => (node.hasAttribute("data-folded") ? 120 : 40) });
+      Object.defineProperty(node, "clientHeight", { configurable: true, get: () => 40 });
+    };
+
+    it("is folded to two lines, with Show all to unfold it; the question is never folded", () => {
+      const confirm = { type: "confirm", task: "t1", id: "c1", question: LONG_QUESTION, allow: "Take over", preview: PNG } as OverlayInput;
+      live(followed([confirm]));
+      cutOff(request());
+      sight.look();
+      expect(request().getAttribute("data-folded")).toBe("true");
+      expect(request().textContent).toBe(LONG);
+      expect(more()?.textContent).toBe("Show all");
+      expect(more()?.getAttribute("aria-expanded")).toBe("false");
+      // The question is shown whole, never folded.
+      expect(text("[data-part=question]")).toBe(LONG_QUESTION.trim());
+      expect(root.querySelector("[data-part=ask] [data-folded]")).toBeNull();
+      more()?.click();
+      expect(request().hasAttribute("data-folded")).toBe(false);
+      expect(more()?.textContent).toBe("Show less");
+      expect(more()?.getAttribute("aria-expanded")).toBe("true");
+      more()?.click();
+      expect(request().getAttribute("data-folded")).toBe("true");
+    });
+
+    it("offers no Show all for a request that fits in two lines", () => {
+      live(followed([{ type: "confirm", task: "t1", id: "c1", question: QUESTION, allow: "Take over", preview: PNG } as OverlayInput]));
+      sight.look();
+      expect(request().getAttribute("data-folded")).toBe("true");
+      expect(more()).toBeNull();
+    });
+
+    it("is not folded while no question is open", () => {
+      live(followed([{ type: "ui/open" }]));
+      sight.look();
+      expect(request().hasAttribute("data-folded")).toBe(false);
+      expect(more()).toBeNull();
+      expect(request().textContent).toBe(LONG);
+    });
   });
 });
 

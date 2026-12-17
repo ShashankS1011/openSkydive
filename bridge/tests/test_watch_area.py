@@ -4,13 +4,19 @@ The pictures are a small game board drawn here (the end-to-end negatives are in 
 """
 
 import asyncio
+import time
 from io import BytesIO
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 
 from openskydive_bridge.authorizer import valid_preview
-from openskydive_bridge.watch_area import ABSENT_FRAMES, HALF_SECOND, MAX_AGE, NO_REACTION, area_box, placed
+from openskydive_bridge.frame_source import Shot
+from openskydive_bridge.pixels import decode
+from openskydive_bridge.watch_area import (ABSENT_FRAMES, CHECK_DEADLINE, CHECK_EVERY, FIRST_STALE_LIMIT, HALF_SECOND,
+                                          MAX_AGE,
+                                          MODEL_PAD, MODEL_SIDE, NO_REACTION, REACT_WAIT, area_box, model_scale,
+                                          model_view, placed)
 from openskydive_bridge.watch_click import WatchAndClick, click_code
 from openskydive_bridge.window_frames import RULERS, Frame
 from openskydive_bridge.locate_model import Located
@@ -96,7 +102,7 @@ class Desk:
 
 
 class Model:
-    """Points at the lit cell of the picture last read (in the area's crop), or at nothing."""
+    """Points at the lit cell of the picture last read (in the crop it is shown: the area and a band), or at nothing."""
 
     name = "stand-in"
 
@@ -108,7 +114,9 @@ class Model:
         if lit is None:
             return Located(5.0, 5.0, 0.05)
         x, y = cell_middle(*lit)
-        return Located(x - self.desk.region[0], y - self.desk.region[1], self.score)
+        view = model_view(tuple(self.desk.region), self.desk.last.get("size", SIZE))
+        assert image.size == (view[2] - view[0], view[3] - view[1])
+        return Located(x - view[0], y - view[1], self.score)
 
 
 class Hands:
@@ -135,14 +143,16 @@ async def inline(function, *args):
     return function(*args)
 
 
-def loop(desk, *, front=lambda: 5, holds=lambda: 0, hands=None, revoked=None, moved=None):
+def loop(desk, *, model=Model, front=lambda: 5, holds=lambda: 0, hands=None, revoked=None, moved=None,
+         frames=None):
     async def nap(seconds):
         desk.now += seconds
 
-    return WatchAndClick(desk.read, Model(desk), desk.step, desk.authorize, watch=hands or Hands(), holds=holds,
+    return WatchAndClick(desk.read, model(desk), desk.step, desk.authorize, watch=hands or Hands(), holds=holds,
                          sleep=nap, clock=desk.clock, run=inline, front=front,
                          revoke=(revoked.append if revoked is not None else (lambda agreement: None)),
-                         user_moved=moved, desk=StillDesk(), hands_busy=overlay_ready, hands_free=overlay_freed)
+                         user_moved=moved, desk=StillDesk(), hands_busy=overlay_ready, hands_free=overlay_freed,
+                         frames=frames)
 
 
 def go(clicker, region=REGION, seconds=30, most=20):
@@ -202,6 +212,27 @@ def test_a_picture_too_old_to_click_is_looked_at_again_and_twice_in_a_row_ends_i
     desk = Desk(moving(10), read_takes=0.7)
     done = go(loop(desk))
     assert done.ended == "too_slow" and done.clicks == 0 and not desk.log
+    stale = [c for c in done.record["cycles"] if "late_ms" in c]
+    assert len(stale) == FIRST_STALE_LIMIT == 3 and all(c["late_ms"] > MAX_AGE * 1000 for c in stale)
+
+
+def test_before_the_first_click_one_more_old_picture_is_let_pass_never_clicked_on():
+    """The desktop run's seed 3: a page that waits for its first click brings no new frame, so the first looks are
+    driver reads near MAX_AGE. Two too old and the third in time: clicked. After a click, two in a row end it."""
+    class Reads(Desk):
+        async def read(self, app, window=None):
+            self.read_takes = self.slow.pop(0) if self.slow else 0.05
+            return await super().read(app, window)
+
+    desk = Reads(moving(10))
+    desk.slow = [0.05, 0.7, 0.7, 0.05]  # the question's, then two too old, then one in time
+    done = go(loop(desk), most=2)
+    assert done.clicks == 2 and len(clicked(desk)) == 2
+    assert all(c["read_to_click_ms"] <= MAX_AGE * 1000 for c in done.record["cycles"] if "read_to_click_ms" in c)
+    desk = Reads(moving(10))
+    desk.slow = [0.05, 0.05, 0.7, 0.7]  # a click, then two too old in a row
+    done = go(loop(desk))
+    assert done.ended == "too_slow" and done.clicks == 1
 
 
 def test_a_slow_answer_from_the_bridge_leaves_the_click_unsent():
@@ -445,14 +476,57 @@ def test_an_area_wider_or_taller_than_90_percent_of_the_window_is_refused_before
 
 
 def test_a_target_smaller_than_16_px_in_the_models_input_is_refused():
-    # An 18 px block: 18 px in a 320 px area (the model sees it at its own size), 15 px in a 540 px one.
+    # An 18 px block, in what the model is shown (the area and its band, ``model_view``): a 320 px area is shown as
+    # 400 px, at its own size (18 px); a 540 px one as the window's 600 px (13 px); a 500 px one as 580 px (13.9 px),
+    # though the area alone would have been 16.1 px: the band is counted.
     desk = Desk([{"lit": (2, 3), "side": 18}], answer="Not run: the user chose Skip.")
     assert go(loop(desk)).ended == "refused"  # asked about: big enough
-    desk = Desk([{"lit": (2, 3), "side": 18}])
-    desk.region = (30, 100, 570, 420)
-    done = go(loop(desk), region=list(desk.region))
-    assert done.ended == "bad_area" and "18x18 px, is too small for the model" in done.text
-    assert not asked_about(desk) and not desk.log
+    for region in ((30, 100, 570, 420), (50, 100, 550, 420)):
+        desk = Desk([{"lit": (2, 3), "side": 18}])
+        desk.region = region
+        done = go(loop(desk), region=list(desk.region))
+        assert done.ended == "bad_area" and "18x18 px, is too small for the model" in done.text, region
+        assert not asked_about(desk) and not desk.log
+
+
+def test_the_model_is_shown_the_area_and_a_band_around_it_kept_inside_the_window():
+    assert MODEL_PAD == 40
+    assert model_view((100, 100, 420, 420), SIZE) == (60, 60, 460, 460)
+    assert model_view((20, 10, 580, 480), SIZE) == (0, 0, 600, 500)  # never past the window's part of the picture
+    assert model_view((0, 0, 200, 200), SIZE) == (0, 0, 240, 240)
+    assert model_scale((100, 100, 420, 420), SIZE) == 1.0  # 400 px: at its own pixels
+    assert model_scale((30, 100, 570, 420), SIZE) == MODEL_SIDE / 600
+
+
+def test_a_lit_cell_at_the_areas_edge_is_clicked_and_a_point_in_the_band_is_not():
+    """The model sees the cells just outside the area (the band); what is clicked is still only inside it."""
+    seen = []
+
+    class Edge(Model):
+        def locate(self, image, description):
+            seen.append(image.size)
+            return super().locate(image, description)
+
+    desk = Desk([{"lit": (7, 7)}] * 2 + [{"lit": (0, 0)}])  # the question, then the area's two corner cells
+    clicker = loop(desk, model=Edge)
+    done = go(clicker, most=2)
+    assert done.clicks == 2 and seen and set(seen) == {(400, 400)}
+    assert clicked(desk) == [click_code(7, *cell_middle(7, 7), 0), click_code(7, *cell_middle(0, 0), 0)]
+
+    class Band(Model):
+        looks = 0
+
+        def locate(self, image, description):
+            self.looks += 1
+            if self.looks > 1:  # after the question's look: in the band, right of the area
+                view = model_view(tuple(self.desk.region), SIZE)
+                return Located(REGION[2] + 20 - view[0], 200 - view[1], self.score)
+            return super().locate(image, description)
+
+    desk = Desk([{"lit": (2, 3)}])
+    clicker = loop(desk, model=Band)
+    done = go(clicker)
+    assert not clicked(desk) and done.ended == "absent" and "the model pointed outside the area" in done.text
 
 
 def test_a_first_candidate_that_is_not_a_block_asks_nothing():
@@ -471,6 +545,15 @@ def test_new_words_in_the_area_stop_it_and_a_changing_score_does_not():
                  {"lit": (6, 2), "lines": [("Score 3", 200, 410), ("Game over", 260, 300)]}])
     done = go(loop(desk))
     assert done.ended == "new_text" and done.clicks == 2 and "'game over'" in done.text
+
+
+def test_a_misread_line_in_its_place_goes_on_and_a_near_one_elsewhere_stops():
+    life = ("Buy a life", 200, 410)
+    desk = Desk([{"lit": (2, 3), "lines": [life]}, {"lit": (4, 4), "lines": [("buy a lite", 201, 411)]},
+                 {"lit": (5, 1), "lines": [("Buy a Iife", 198, 409)]},
+                 {"lit": (6, 2), "lines": [life, ("Buy a lift", 200, 300)]}])
+    done = go(loop(desk))
+    assert done.ended == "new_text" and done.clicks == 2 and "'buy a lift'" in done.text
 
 
 def test_the_question_warns_of_words_in_the_area_without_quoting_them_and_not_of_numbers_alone():
@@ -631,3 +714,358 @@ def test_your_move_while_the_bridge_answers_about_a_click_stops_it_before_that_c
     extra = done.clicks - moved_at[0]
     assert done.ended == "user_input" and "pointer moved" in done.text
     assert extra <= WORST_EXTRA_CLICKS and done.clicks == 2
+
+
+# --- a frame source: frames instead of a driver read per click --------------------------------------------------
+
+class StreamDesk(Desk):
+    """As ``Desk``, with a click that lets other tasks run (the background driver read)."""
+
+    async def step(self, name, arguments):
+        result = await super().step(name, arguments)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        return result
+
+
+class Stream:
+    """A frame source (``frame_source.FrameSource``) for the window: ``frames`` in turn (a scene; None: a still screen; text: the stream stopped)."""
+
+    def __init__(self, desk, frames, age=0.01, change_after=None):
+        self.desk, self.frames, self.age, self.change_after = desk, list(frames), age, change_after
+        self.seq, self.calls, self.closed, self.opened = 0, 0, False, []
+
+    def open(self, caption, title, content):
+        self.opened.append((caption, title, content))
+        return self
+
+    def next(self, after, wait):
+        """``wait`` 0: a frame only when one is already there (a scene with ``ready``)."""
+        if wait == 0 and not (self.frames and isinstance(self.frames[0], dict) and self.frames[0].get("ready")):
+            return None
+        self.calls += 1
+        item = self.frames.pop(0) if self.frames else None
+        if not isinstance(item, dict):
+            self.desk.now += wait if item is None else 0
+            return item
+        self.seq += 1
+        self.desk.now += 0.005
+        item = {key: value for key, value in item.items() if key != "ready"}
+        self.desk.last = item
+        frame, _ = board(**item)
+        image = decode(frame.data).crop((0, 0, *item.get("size", SIZE)))
+        return Shot(image, time.monotonic() - self.age, self.seq)
+
+    def window_change(self):
+        return "the window moved" if self.change_after is not None and self.calls >= self.change_after else None
+
+    def close(self):
+        self.closed = True
+
+
+def at(*cell):
+    return click_code(7, *cell_middle(*cell), 0)
+
+
+def test_with_a_stream_the_clicks_come_from_its_frames_and_the_driver_is_read_only_before():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    frames = moving(6, start=3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + frames)
+    done = go(loop(desk, frames=stream.open), most=5)
+    assert done.clicks == 5 and done.record["frames"] == "used" and stream.opened
+    assert clicked(desk) == [at(2, 3)] + [at(*f["lit"]) for f in frames[:4]]
+    assert len(desk.windows) == 2  # the question's read and the first after the yes; none per click
+    assert [c.get("source") for c in done.record["cycles"]][1:] == ["frames"] * 4
+    assert stream.closed  # closed however it ends
+
+
+def test_a_stream_whose_first_frame_does_not_agree_with_the_drivers_picture_is_not_used():
+    for first, why in (({"lit": None}, "does not show in the source"), ({"lit": (2, 3), "dialog": True}, "changed")):
+        desk = StreamDesk([{"lit": (2, 3)}] * 2 + moving(4, start=3))
+        stream = Stream(desk, [first])
+        done = go(loop(desk, frames=stream.open), most=3)
+        assert done.record["frames"].startswith("not used") and why in done.record["frames"], first
+        assert stream.closed and done.clicks == 3
+        assert len(desk.windows) == 1 + len(done.record["cycles"])  # the question's, then a driver read every cycle
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + moving(4, start=3))
+    done = go(loop(desk, frames=lambda *args: "no screen stream helper here"), most=3)
+    assert done.record["frames"] == "no screen stream helper here" and done.clicks == 3
+
+
+def test_with_a_stream_the_window_moving_ends_it_at_once():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(6, start=3), change_after=3)
+    done = go(loop(desk, frames=stream.open))
+    assert done.ended == "window_changed" and "the window moved" in done.text and stream.closed
+    assert done.clicks == 3  # the driver's picture, then the two frames before the move was seen
+
+
+class ConfirmingStream(Stream):
+    """As ``Stream``, vouching on a still screen that its newest frame is still the screen (``again``), ``vouch`` in
+    turn (True: confirmed ``age`` s ago; False: it cannot vouch)."""
+
+    def __init__(self, desk, frames, vouch, **kwargs):
+        super().__init__(desk, frames, **kwargs)
+        self.vouch, self.last, self.asked = list(vouch), None, []
+
+    def next(self, after, wait):
+        shot = super().next(after, wait)
+        if isinstance(shot, Shot):
+            self.last = shot
+        return shot
+
+    def again(self, seq):
+        self.asked.append(seq)
+        if not (self.vouch and self.vouch.pop(0)) or self.last is None or self.last.seq != seq:
+            return None
+        return Shot(self.last.image, time.monotonic() - 0.03, seq)
+
+
+def test_on_a_still_screen_the_newest_frame_is_used_again_only_where_the_source_vouches_for_it():
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + [{"lit": (6, 6)}] * 3)
+    stream = ConfirmingStream(desk, [{"lit": (2, 3)}, {"lit": (4, 4)}, None, None], vouch=[True, False])
+    done = go(loop(desk, frames=stream.open), most=4)
+    cycles = done.record["cycles"]
+    assert stream.asked == [2, 2]  # the newest frame handed out
+    assert cycles[2].get("confirmed") is True and cycles[2]["source"] == "frames"  # vouched: no driver read
+    assert cycles[2]["frame_age_ms"] < 100
+    assert cycles[3].get("still") is True and "source" not in cycles[3]  # not vouched: the driver, as before
+    assert clicked(desk) == [at(2, 3), at(4, 4), at(4, 4), at(6, 6)]
+
+
+def test_a_still_screen_is_read_from_the_driver_and_a_stopped_stream_leaves_the_driver_every_cycle():
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + [{"lit": (6, 6)}, {"lit": (1, 1)}, {"lit": (0, 5)}])
+    stream = Stream(desk, [{"lit": (2, 3)}, {"lit": (4, 4)}, None, "the screen stream stopped: gone"])
+    done = go(loop(desk, frames=stream.open), most=5)
+    assert clicked(desk) == [at(2, 3), at(4, 4), at(6, 6), at(1, 1), at(0, 5)]
+    cycles = done.record["cycles"]
+    assert cycles[2].get("still") is True and "source" not in cycles[2]  # read from the driver
+    assert done.record["frames_stopped"] == "the screen stream stopped: gone" and stream.closed
+
+
+def test_frames_from_before_the_clicks_effect_are_passed_over():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Stream(desk, [{"lit": (2, 3)}, {"lit": (2, 3)}, {"lit": (2, 3)}, {"lit": (5, 1)}, {"lit": (6, 2)}])
+    done = go(loop(desk, frames=stream.open), most=3)
+    assert clicked(desk) == [at(2, 3), at(5, 1), at(6, 2)] and done.clicks == 3
+
+
+def test_a_stream_frame_older_than_max_age_is_not_clicked():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(6, start=3), age=MAX_AGE + 0.05)
+    done = go(loop(desk, frames=stream.open))
+    assert done.ended == "too_slow" and clicked(desk) == [at(2, 3)]
+
+
+def test_new_words_in_the_area_are_found_by_the_background_read_and_end_it():
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + [{"lit": (2, 3), "lines": (("Game over", 260, 260),)}],
+                      click_takes=0.3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(40, start=3))
+    done = go(loop(desk, frames=stream.open))
+    assert done.ended == "new_text" and "game over" in done.text and stream.closed
+    assert done.record["cycles"][-1].get("by_check") and done.record["checks"]
+    # The worst case: words just after a background read are seen at the read after the next one, at most
+    # CHECK_EVERY plus a read later; at 0.3 s a click here that is about four clicks.
+    assert done.clicks <= 1 + (CHECK_EVERY + 0.1) / 0.3 + 2
+
+
+def test_with_a_stream_the_title_is_held_by_the_background_read():
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + [{"lit": (2, 3), "title": "Another"}], click_takes=0.3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(40, start=3))
+    done = go(loop(desk, frames=stream.open))
+    assert done.ended == "window_changed" and done.record["cycles"][-1].get("by_check")
+
+
+def test_the_area_loop_depends_on_the_frame_source_interface_only():
+    import ast
+    import inspect
+
+    from openskydive_bridge import watch_area
+
+    imported = {node.module for node in ast.walk(ast.parse(inspect.getsource(watch_area)))
+                if isinstance(node, ast.ImportFrom) and node.module}
+    assert "frame_source" in imported and not imported & {"area_stream", "screen_stream"}
+
+
+# --- the background driver read: late, slow, failing (review of fe3dedb) -------------------------------------------
+
+class CheckDesk(StreamDesk):
+    """Reads after the first two (the question's, the first after the yes) are the background ones: ``how`` says
+    what the first of them does ("stall": never answers; ("slow", s): answers after s of the clock; "raise")."""
+
+    def __init__(self, scenes, how, **options):
+        super().__init__(scenes, **options)
+        self.how, self.reads = how, 0
+
+    async def read(self, app, window=None):
+        self.reads += 1
+        if self.reads == 3:
+            if self.how == "stall":
+                await asyncio.Event().wait()
+            elif self.how == "raise":
+                raise RuntimeError("driver gone")
+            else:
+                until = self.now + self.how[1]
+                while self.now < until:
+                    await asyncio.sleep(0)
+        return await super().read(app, window)
+
+
+def test_a_background_read_past_its_deadline_leaves_the_driver_every_cycle_before_any_more_frame_clicks():
+    desk = CheckDesk([{"lit": (2, 3)}] * 2 + moving(20, start=1), "stall", click_takes=0.3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(40, start=3))
+    done = go(loop(desk, frames=stream.open), most=12)
+    assert "took over 1 s" in done.record["frames_stopped"] and stream.closed and done.clicks == 12
+    cycles = done.record["cycles"]
+    late = next(i for i, c in enumerate(cycles) if "source" not in c and i > 0)
+    assert all("source" not in c for c in cycles[late:])  # the driver from there on
+    # Frame clicks in all: up to the first background read, then up to its deadline (a cycle here is about 0.3 s).
+    frame_clicks = sum(1 for c in cycles if c.get("source") == "frames" and "read_to_click_ms" in c)
+    assert frame_clicks <= (CHECK_EVERY + CHECK_DEADLINE) / 0.3 + 2
+
+
+def test_a_slow_background_read_within_its_deadline_keeps_the_frames():
+    desk = CheckDesk([{"lit": (2, 3)}], ("slow", 0.6), click_takes=0.3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(40, start=3))
+    done = go(loop(desk, frames=stream.open), most=12)
+    assert "frames_stopped" not in done.record and done.clicks == 12 and len(done.record["checks"]) >= 2
+
+
+def test_a_background_read_that_raises_ends_it_with_why():
+    desk = CheckDesk([{"lit": (2, 3)}], "raise", click_takes=0.3)
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(40, start=3))
+    done = go(loop(desk, frames=stream.open))
+    assert done.ended == "no_picture" and "background read of the window failed (RuntimeError)" in done.text
+    assert stream.closed
+
+
+def test_a_frame_source_that_raises_is_dropped_and_closed():
+    class Raising(Stream):
+        def __init__(self, *args, fail="window_change", **options):
+            super().__init__(*args, **options)
+            self.fail = fail
+
+        def window_change(self):
+            if self.fail == "window_change" and self.calls >= 2:
+                raise OSError("shared memory gone")
+            return None
+
+        def next(self, after, wait):
+            if self.fail == "next" and self.calls >= 1:
+                self.calls += 1
+                raise OSError("helper gone")
+            return super().next(after, wait)
+
+    for fail, where in (("window_change", "frames_stopped"), ("next", "frames_stopped")):
+        desk = StreamDesk([{"lit": (2, 3)}] * 2 + moving(6, start=3))
+        stream = Raising(desk, [{"lit": (2, 3)}] + moving(6, start=5), fail=fail)
+        done = go(loop(desk, frames=stream.open), most=4)
+        assert "failed (OSError)" in done.record[where] and stream.closed and done.clicks == 4, fail
+    # Failing on its first frame: not used, and closed.
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + moving(6, start=3))
+    stream = Raising(desk, [], fail="next")
+    stream.calls = 1
+    done = go(loop(desk, frames=stream.open), most=2)
+    assert done.record["frames"] == "not used: it failed (OSError)" and stream.closed and done.clicks == 2
+
+
+def test_a_press_flash_over_by_the_newest_frame_is_not_taken_for_a_reaction():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Stream(desk, [{"lit": (2, 3)}, {"lit": None}, {"lit": (2, 3), "ready": True}, {"lit": (5, 1)},
+                           {"lit": (6, 2)}])
+    done = go(loop(desk, frames=stream.open), most=3)
+    assert clicked(desk) == [at(2, 3), at(5, 1), at(6, 2)]
+
+
+def test_a_source_that_changes_every_frame_does_not_hold_a_cycle_past_react_wait():
+    class Busy(Stream):
+        """Every frame is already there (an animating target): the clicked block changed in each."""
+
+        def next(self, after, wait):
+            if not self.frames:
+                self.frames = [{"lit": ((self.seq % 7) + 1, 1), "ready": True}]
+            self.frames[0] = {**self.frames[0], "ready": True}
+            shot = super().next(after, wait)
+            if isinstance(shot, Shot):
+                self.desk.now += 0.02  # the frame's conversion and the check take time
+            return shot
+
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Busy(desk, [{"lit": (2, 3)}, {"lit": (5, 1)}])
+    done = go(loop(desk, frames=stream.open), most=3)
+    assert done.clicks == 3
+    assert all(c["frame_ms"] <= (REACT_WAIT + 0.03) * 1000 for c in done.record["cycles"] if c.get("source"))
+
+
+def test_an_opener_that_raises_leaves_the_driver_every_cycle():
+    def opener(*args):
+        raise RuntimeError("no helper process")
+
+    desk = StreamDesk([{"lit": (2, 3)}] * 2 + moving(4, start=3))
+    done = go(loop(desk, frames=opener), most=3)
+    assert done.record["frames"] == "the frame source could not open (RuntimeError)" and done.clicks == 3
+
+
+def test_frames_are_pasted_on_the_rulers_when_the_drivers_content_holds_them():
+    """On the desktop the driver's ``content`` was the whole picture, rulers too (964x918 for a 900x880 window):
+    the source is opened for the window's own part, and its frames are pasted on the rulers alone."""
+    from openskydive_bridge.watch_area import Look, _pasted, _window_part
+
+    frame, _ = board(lit=(2, 3))
+    picture = decode(frame.data)
+    content = picture.size  # the rulers counted in, as the driver's content was there
+    looked = Look(frame, picture, (), (0, "Board"), None, content, 1.0)
+    part, backdrop = _window_part(looked)
+    assert part == SIZE and backdrop.size == content
+    assert backdrop.crop((0, 0, *SIZE)).getextrema() == ((0, 0), (0, 0), (0, 0))  # no window pixels kept
+    assert backdrop.crop((SIZE[0], 0, *content)).tobytes() == picture.crop((SIZE[0], 0, *content)).tobytes()
+    shot = picture.crop((0, 0, *SIZE))
+    assert _pasted(backdrop, shot).tobytes() == picture.convert("RGB").tobytes()  # the driver's picture again
+
+
+def test_every_clicked_cycle_records_when_it_reached_each_stage_in_order():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = Stream(desk, [{"lit": (2, 3)}] + moving(4, start=3))
+    done = go(loop(desk, frames=stream.open), most=3)
+    order = ["looked", "checked", "model", "matched", "before_front", "front", "authorized", "sent", "clicked"]
+    for cycle in done.record["cycles"]:
+        at = cycle["at"]
+        assert list(at) == order and [at[name] for name in order] == sorted(at.values())
+
+
+class FrontStream(Stream):
+    """As ``Stream``, telling the app in front: ``fronts`` in turn ((known, pid)), the last one repeated."""
+
+    def __init__(self, desk, frames, fronts, **kwargs):
+        super().__init__(desk, frames, **kwargs)
+        self.fronts, self.asked_front = list(fronts), 0
+
+    def front(self):
+        self.asked_front += 1
+        return self.fronts.pop(0) if len(self.fronts) > 1 else self.fronts[0]
+
+
+def test_the_app_in_front_comes_from_the_source_where_it_can_tell_else_from_the_system():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    system = []
+
+    def front():
+        system.append(1)
+        return 5
+
+    stream = FrontStream(desk, [{"lit": (2, 3)}] + moving(6, start=3), [(True, 5), (False, None), (True, 5)])
+    done = go(loop(desk, frames=stream.open, front=front), most=4)
+    assert done.clicks == 4 and stream.asked_front == 3
+    assert [c.get("front_from") for c in done.record["cycles"] if "front_from" in c] == ["source", "system", "source"]
+    # the check that it can be read at all, where the first click left it, and once when the source could not tell
+    assert len(system) == 3
+
+
+def test_another_app_in_front_by_the_sources_word_ends_it_before_the_click():
+    desk = StreamDesk([{"lit": (2, 3)}])
+    stream = FrontStream(desk, [{"lit": (2, 3)}] + moving(6, start=3), [(True, 5), (True, 9)])
+    done = go(loop(desk, frames=stream.open, front=lambda: 5), most=5)
+    assert done.ended == "front_changed" and done.clicks == 2
+    stream = FrontStream(desk := StreamDesk([{"lit": (2, 3)}]), [{"lit": (2, 3)}] + moving(6, start=3), [(True, None)])
+    done = go(loop(desk, frames=stream.open, front=lambda: 5), most=5)
+    assert done.ended == "front_changed" and done.clicks == 1  # openSkydive's own bar, or none: not the app

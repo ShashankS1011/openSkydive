@@ -1724,7 +1724,7 @@ def built_frames(monkeypatch):
     monkeypatch.setattr(jiuwen_tools, "RunPlanTool", keep)
     model = ScriptedModel([])
     agent = JiuwenAgent(model.env)
-    agent._build()
+    agent._agent = agent._build()
     agent._agent.toolkit.connection = Pictures()
     return agent, handed[0], model
 

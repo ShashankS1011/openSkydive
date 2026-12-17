@@ -179,25 +179,16 @@ fn cover_screen(win: &WebviewWindow) {
 
 #[tauri::command]
 fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
-    // Only the core answers an area agreement.
-    if !hands::webview_may_send(&line) {
+    // Only the core answers an area agreement, and a new instruction ends one. A task another agent asked for is
+    // started by the overlay while that agent's request waits, and gets no agreement.
+    let take_remote = || core.pending_remote.lock().unwrap().take();
+    let Some(command) = hands::from_webview(line, take_remote, &hands_on_main(&app)) else {
         eprintln!("openSkydive: dropped a hands_ready from the overlay's page");
         return;
-    }
-    let line = with_app_notes(&core, line);
-    // A task another agent asked for: the overlay starts it while that agent's request waits.
-    let remote = started_task(&line).and_then(|task| Some((task, core.pending_remote.lock().unwrap().take()?)));
-    let remote_task = remote.as_ref().map(|(task, _)| task.clone());
-    // A new instruction ends any area agreement. Queued on the main thread ahead of anything the bridge answers.
-    let seen = line.clone();
-    on_main_with_hands(&app, move |hands, host| {
-        hands.sent(&seen, host);
-        if let Some(task) = remote_task {
-            hands.started_remotely(&task);
-        }
-    });
+    };
+    let line = with_app_notes(&core, command.line);
     let _ = core.commands.lock().unwrap().send(line);
-    if let Some((task, reply)) = remote {
+    if let Some((task, reply)) = command.remote {
         reply.send(&serde_json::json!({ "type": "accepted", "task": task }).to_string());
     }
 }
@@ -211,15 +202,6 @@ fn with_app_notes(core: &Core, line: String) -> String {
             line
         }
     }
-}
-
-/// The task id of a `start` command line.
-fn started_task(line: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    if !["start", "drive"].contains(&value.get("type")?.as_str()?) {
-        return None;
-    }
-    value.get("task")?.as_str().map(str::to_string)
 }
 
 #[tauri::command]
@@ -468,10 +450,7 @@ fn handle_key_line(app: &AppHandle, line: &str) -> bool {
             // agreement holds, Esc stays the stop key and the bridge is not told it is free.
             let _ = app.run_on_main_thread(move || {
                 sync_escape(&handle);
-                let core = handle.state::<Core>();
-                if !core.hands_esc.load(Ordering::SeqCst) {
-                    let _ = core.commands.lock().unwrap().send(key_hold::ready_command(&task));
-                }
+                with_hands(&handle, |hands, host| hands.keys_let_go(&task, host));
             });
             true
         }
@@ -1187,9 +1166,8 @@ pub fn run() {
                 let _ = sink_handle.emit_to(BAR, "agent-event", line);
             });
             let invocation_handle = handle.clone();
-            let agent = Arc::new(Agent::new(move || bridge_invocation(&invocation_handle), sink));
-            let exit_handle = handle.clone();
-            agent.on_exit(hands::exit_hook(hands_on_main(&exit_handle)));
+            let invocation = move || bridge_invocation(&invocation_handle);
+            let agent = Arc::new(hands::new_agent(invocation, sink, hands_on_main(&handle)));
             let (commands, queue) = mpsc::channel::<String>();
             let worker = agent.clone();
             std::thread::spawn(move || queue.iter().for_each(|line| worker.send(&line)));

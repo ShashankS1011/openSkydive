@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Click benchmark</title>
+<style>
+  html, body { margin: 0; background: #0b0d12; color: #d7dbe3; font: 14px/1.4 -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; padding: 24px; user-select: none; -webkit-user-select: none; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 16px; min-height: 1.4em; }
+  canvas { display: block; cursor: default; }
+  .live { display: flex; align-items: center; gap: 40px; margin-top: 20px; }
+  .ring { position: relative; width: 72px; height: 72px; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .stat b { display: block; font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat small { color: #8a92a3; }
+  button { background: #1b2030; color: #d7dbe3; border: 1px solid #343b4d; border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: 0.35; cursor: default; }
+  .controls { margin-top: 16px; display: flex; gap: 10px; align-items: center; color: #8a92a3; }
+  #result { display: none; margin-top: 20px; width: min(100%, 640px); }
+  #result table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  #result td { padding: 3px 8px; border-bottom: 1px solid #1d222d; }
+  #result td:last-child { text-align: right; }
+  #result pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; color: #8a92a3; user-select: text; -webkit-user-select: text; }
+</style>
+</head>
+<body>
+<h1 id="label"></h1>
+<canvas id="grid" aria-label="click benchmark grid"></canvas>
+<div class="live">
+  <div class="ring">
+    <svg width="72" height="72" viewBox="0 0 72 72" aria-hidden="true">
+      <circle cx="36" cy="36" r="31" fill="none" stroke="#1d222d" stroke-width="6"/>
+      <circle id="ringArc" cx="36" cy="36" r="31" fill="none" stroke="#2f6bff" stroke-width="6" stroke-linecap="round"/>
+    </svg>
+    <span id="secs"></span>
+  </div>
+  <div class="stat"><b id="cpm">0</b><small>Clicks / min</small></div>
+  <div class="stat"><b id="avg">—</b><small>Avg. reaction (ms)</small></div>
+</div>
+<div class="controls">
+  <button id="startBtn" type="button">Start</button>
+  <span id="hint">or click the blue cell to start</span>
+</div>
+<div id="result">
+  <table id="resultTable"></table>
+  <div class="controls">
+    <button id="copyBtn" type="button">Copy result as JSON</button>
+    <button id="againBtn" type="button">Run again (same seed)</button>
+    <span id="copyMsg"></span>
+  </div>
+  <pre id="resultJson"></pre>
+</div>
+<script>
+// ---- BEGIN-LOGIC (pure, no DOM; extracted and tested by check_logic.mjs) ----
+var GRID = 16;
+
+// mulberry32: small, deterministic uint32-seeded PRNG.
+function createRng(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Pick a cell index in [0, cells) different from `current`.
+function nextCell(rng, current, cells) {
+  var c = Math.floor(rng() * (cells - 1));
+  return c >= current ? c + 1 : c;
+}
+
+function round1(x) { return x === null ? null : Math.round(x * 10) / 10; }
+
+function reactionStats(list) {
+  var n = list.length;
+  if (n === 0) return { n: 0, mean: null, median: null, p95: null, max: null, min: null };
+  var s = list.slice().sort(function (a, b) { return a - b; });
+  var sum = 0;
+  for (var i = 0; i < n; i++) sum += s[i];
+  var mid = Math.floor(n / 2);
+  return {
+    n: n,
+    mean: round1(sum / n),
+    median: round1(n % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2),
+    p95: round1(s[Math.ceil(0.95 * n) - 1]), // nearest-rank
+    max: round1(s[n - 1]),
+    min: round1(s[0]),
+  };
+}
+
+// One benchmark run. All times are DOMHighResTimeStamp in ms (performance.now() clock).
+function createSession(opts) {
+  var side = opts.grid || GRID, cells = side * side;
+  var rng = createRng(opts.seed);
+  var durationMs = opts.durationMs;
+  var target = Math.floor(rng() * cells);
+  var state = 'idle';
+  var startAt = null, endAt = null, drawnAt = null, shownAt = null, startedBy = null;
+  var hits = 0, misses = 0, early = 0, reactions = [];
+
+  function advance(t) { target = nextCell(rng, target, cells); drawnAt = t; shownAt = null; }
+  function start(t, by) { state = 'running'; startedBy = by; startAt = t; endAt = t + durationMs; advance(t); }
+
+  return {
+    target: function () { return target; },
+    state: function () { return state; },
+    endAt: function () { return endAt; },
+    startButton: function (t) { if (state === 'idle') start(t, 'button'); },
+    // First animation frame after the current target was drawn.
+    shown: function (t) { if (state === 'running' && shownAt === null) shownAt = t; },
+    // A trusted mousedown on cell `cell` at time `t`. Returns 'start' | 'hit' | 'miss' | 'ignored'.
+    down: function (cell, t) {
+      if (state === 'idle') {
+        if (cell !== target) return 'ignored';
+        start(t, 'click');
+        return 'start';
+      }
+      if (state !== 'running' || t >= endAt) return 'ignored';
+      if (cell !== target) { misses++; return 'miss'; }
+      var base = shownAt;
+      if (base === null) { early++; base = drawnAt; }
+      reactions.push(t - base);
+      hits++;
+      advance(t);
+      return 'hit';
+    },
+    finish: function () { if (state === 'running') state = 'done'; },
+    // Live numbers at time t (while running).
+    live: function (t) {
+      var elapsed = state === 'idle' ? 0 : Math.min(t, endAt) - startAt;
+      var sum = 0;
+      for (var i = 0; i < reactions.length; i++) sum += reactions[i];
+      return {
+        remainingMs: state === 'idle' ? durationMs : Math.max(0, endAt - t),
+        clicksPerMin: elapsed > 0 ? hits / (elapsed / 60000) : 0,
+        avgReaction: reactions.length ? sum / reactions.length : null,
+      };
+    },
+    summary: function (rejected) {
+      var attempts = hits + misses;
+      return {
+        correct: hits,
+        misses: misses,
+        rejected_untrusted: rejected,
+        accuracy_pct: attempts ? round1(100 * hits / attempts) : null,
+        clicks_per_min: round1(hits / (durationMs / 60000)),
+        reaction_ms: reactionStats(reactions),
+        early_hits: early,
+        started_by: startedBy,
+      };
+    },
+  };
+}
+// ---- END-LOGIC ----
+
+(function () {
+  var q = new URLSearchParams(location.search);
+  function num(name, def, min, max) {
+    var v = Number(q.get(name));
+    return q.has(name) && Number.isFinite(v) && v >= min && v <= max ? v : def;
+  }
+  var grid = Math.round(num('grid', GRID, 2, 64));
+  var sizePx = Math.round(num('size', 640, 160, 4000));
+  var durationS = num('duration', 60, 1, 3600);
+  var seed = q.has('seed') ? num('seed', 0, 0, 4294967295) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+  var label = q.get('label') || '';
+  var params = { grid: grid, size_px: sizePx, duration_s: durationS, seed: seed, label: label };
+
+  var canvas = document.getElementById('grid');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  var dpr = window.devicePixelRatio || 1;
+  canvas.style.width = canvas.style.height = sizePx + 'px';
+  canvas.width = canvas.height = Math.round(sizePx * dpr);
+  document.getElementById('label').textContent = label;
+
+  var RING_LEN = 2 * Math.PI * 31;
+  var arc = document.getElementById('ringArc');
+  arc.setAttribute('stroke-dasharray', RING_LEN);
+
+  var session, rejected, pendingShow, loopId;
+
+  function draw() {
+    var w = canvas.width, cell = w / grid, t = session.target();
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(0, 0, w, w);
+    ctx.fillStyle = '#2f6bff';
+    var tx = t % grid, ty = Math.floor(t / grid);
+    ctx.fillRect(Math.round(tx * cell), Math.round(ty * cell), Math.round((tx + 1) * cell) - Math.round(tx * cell), Math.round((ty + 1) * cell) - Math.round(ty * cell));
+    ctx.strokeStyle = '#262b36';
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    ctx.beginPath();
+    for (var i = 0; i <= grid; i++) {
+      var p = Math.min(w - ctx.lineWidth / 2, Math.max(ctx.lineWidth / 2, Math.round(i * cell) + (ctx.lineWidth % 2 ? 0.5 : 0)));
+      ctx.moveTo(p, 0); ctx.lineTo(p, w);
+      ctx.moveTo(0, p); ctx.lineTo(w, p);
+    }
+    ctx.stroke();
+  }
+
+  // Draw now; record the time of the first animation frame after the change as "visible".
+  function drawAndMarkShown() {
+    draw();
+    if (pendingShow) cancelAnimationFrame(pendingShow);
+    pendingShow = requestAnimationFrame(function () { pendingShow = 0; session.shown(performance.now()); });
+  }
+
+  function renderLive(t) {
+    var l = session.live(t);
+    var frac = l.remainingMs / (durationS * 1000);
+    arc.setAttribute('stroke-dashoffset', RING_LEN * (1 - frac));
+    document.getElementById('secs').textContent = Math.ceil(l.remainingMs / 1000);
+    document.getElementById('cpm').textContent = Math.round(l.clicksPerMin);
+    document.getElementById('avg').textContent = l.avgReaction === null ? '—' : Math.round(l.avgReaction);
+  }
+
+  function loop() {
+    var t = performance.now();
+    if (session.state() === 'running' && t >= session.endAt()) { finish(); return; }
+    renderLive(t);
+    loopId = requestAnimationFrame(loop);
+  }
+
+  function finish() {
+    session.finish();
+    if (pendingShow) cancelAnimationFrame(pendingShow);
+    renderLive(session.endAt());
+    var result = Object.assign({ benchmark: 'openskydive-click', version: 1 }, session.summary(rejected), {
+      params: Object.assign({ device_pixel_ratio: dpr }, params),
+      finished_at: new Date().toISOString(),
+    });
+    var json = JSON.stringify(result);
+    document.title = json;
+    document.getElementById('resultJson').textContent = JSON.stringify(result, null, 2);
+    var r = result.reaction_ms;
+    var rows = [
+      ['Correct clicks', result.correct], ['Misses', result.misses], ['Rejected (untrusted events)', result.rejected_untrusted],
+      ['Accuracy', result.accuracy_pct === null ? '—' : result.accuracy_pct + ' %'], ['Clicks / min', result.clicks_per_min],
+      ['Reaction mean / median (ms)', fmt(r.mean) + ' / ' + fmt(r.median)], ['Reaction p95 / max (ms)', fmt(r.p95) + ' / ' + fmt(r.max)],
+      ['Grid / size / duration / seed', grid + '×' + grid + ' / ' + sizePx + ' px / ' + durationS + ' s / ' + seed],
+    ];
+    var tbl = document.getElementById('resultTable');
+    tbl.textContent = '';
+    rows.forEach(function (row) {
+      var tr = tbl.insertRow();
+      tr.insertCell().textContent = row[0];
+      tr.insertCell().textContent = row[1];
+    });
+    document.getElementById('result').style.display = 'block';
+    var sb = document.getElementById('startBtn');
+    sb.disabled = false;
+    sb.textContent = 'Start again';
+    // Clear the grid so the final target is not left on screen.
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  function fmt(x) { return x === null ? '—' : x; }
+
+  function begin() {
+    document.title = 'Click benchmark — running';
+    document.getElementById('startBtn').disabled = true;
+    document.getElementById('hint').textContent = '';
+    drawAndMarkShown();
+    loopId = requestAnimationFrame(loop);
+  }
+
+  function reset() {
+    if (loopId) cancelAnimationFrame(loopId);
+    session = createSession({ grid: grid, seed: seed, durationMs: durationS * 1000 });
+    rejected = 0;
+    document.title = 'Click benchmark';
+    document.getElementById('result').style.display = 'none';
+    document.getElementById('startBtn').disabled = false;
+    document.getElementById('startBtn').textContent = 'Start';
+    document.getElementById('hint').textContent = 'or click the blue cell to start';
+    draw();
+    renderLive(0);
+  }
+
+  ['mousedown', 'pointerdown', 'click'].forEach(function (type) {
+    canvas.addEventListener(type, function (e) {
+      if (!e.isTrusted) { rejected++; return; }
+      if (type !== 'mousedown' || e.button !== 0) return;
+      var rect = canvas.getBoundingClientRect();
+      var cx = Math.floor((e.clientX - rect.left) / rect.width * grid);
+      var cy = Math.floor((e.clientY - rect.top) / rect.height * grid);
+      if (cx < 0 || cy < 0 || cx >= grid || cy >= grid) return;
+      var res = session.down(cy * grid + cx, e.timeStamp);
+      if (res === 'start') begin();
+      else if (res === 'hit') drawAndMarkShown();
+    });
+  });
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  document.getElementById('startBtn').addEventListener('click', function (e) {
+    if (!e.isTrusted || session.state() === 'running') return;
+    if (session.state() === 'done') reset();
+    session.startButton(performance.now());
+    begin();
+  });
+  document.getElementById('againBtn').addEventListener('click', reset);
+  document.getElementById('copyBtn').addEventListener('click', function () {
+    var text = document.title;
+    var msg = document.getElementById('copyMsg');
+    navigator.clipboard.writeText(text).then(function () { msg.textContent = 'copied'; }, function () {
+      var ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      msg.textContent = document.execCommand('copy') ? 'copied' : 'copy failed — use the JSON below';
+      ta.remove();
+    });
+  });
+
+  reset();
+})();
+</script>
+</body>
+</html>

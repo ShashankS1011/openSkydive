@@ -65,7 +65,7 @@ async def test_a_no_means_it_does_not_run():
 CLICK = 'computer.click(target=computer.app("Wizard").point((195, 214), window=0))'
 
 
-def authorizer_for(confirm=False, pictures=True):
+def authorizer_for(confirm=False, pictures=True, foreground=None):
     from openskydive_bridge.arbiter import Arbiter
     from openskydive_bridge.authorizer import Authorizer
     from openskydive_bridge.confirmation import Confirmations
@@ -82,7 +82,7 @@ def authorizer_for(confirm=False, pictures=True):
     arbiter = Arbiter(lambda: confirmations.waiting)
     arbiter.begin(run.say)
     authorizer = Authorizer(run, Gate("act", EveryApp(), confirm=confirm), confirmations, arbiter,
-                            on_refused=lambda title, code: None, pictures=pictures)
+                            on_refused=lambda title, code: None, pictures=pictures, foreground=foreground)
     return authorizer, arbiter, questions
 
 
@@ -289,3 +289,147 @@ async def test_a_question_whose_text_the_scrub_would_lengthen_past_its_limits_is
     assert await authorizer("Click", CLICK, always_ask=True, repeat=agreement(), preview=good,
                             screen_text=["x" * 70 + key], target="y" * 190 + key) is None
     assert len(questions) == 1
+
+
+# --- where a click of repeated clicking left the front app: read off the loop's path, waited for before the next ---
+
+class SlowFront:
+    """A front app read that waits for ``go`` (the subprocess on macOS), from whatever thread asks."""
+
+    def __init__(self, app=7):
+        import threading
+
+        self.app, self.go, self.reads, self.brought_back = app, threading.Event(), [], []
+
+    def front(self):
+        import threading
+
+        self.reads.append(threading.current_thread().name)
+        assert self.go.wait(5)
+        return self.app
+
+    def bring_back(self, app):
+        self.brought_back.append(app)
+        return True
+
+    def name(self, app):
+        return "App"
+
+
+async def test_a_loop_clicks_front_read_runs_off_its_path_and_the_next_click_waits_for_it():
+    import asyncio
+
+    front = SlowFront()
+    front.go.set()
+    authorizer, _, _ = authorizer_for(foreground=front)
+    token = agreement()
+    assert await authorizer("Click Next repeatedly", CLICK, always_ask=True, repeat=token) is None
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    front.go.clear()
+    reads = len(front.reads)
+    authorizer.step_ended("tool_result", {"result": "A desktop input event was sent."})  # returns before the read
+    nxt = asyncio.ensure_future(authorizer("Click Next", CLICK, repeat=token))
+    await asyncio.sleep(0.05)
+    assert not nxt.done()  # the next click is not allowed before the read is in
+    front.go.set()
+    assert await asyncio.wait_for(nxt, 2) is None
+    assert front.reads[reads].startswith("front-app") and authorizer._agent_app == 7  # noqa: SLF001
+    assert authorizer._noting is None  # noqa: SLF001
+
+
+async def test_a_failed_read_off_the_path_is_the_same_none_as_before():
+    class Fails(SlowFront):
+        def front(self):
+            raise OSError("lsappinfo")
+
+    authorizer, _, _ = authorizer_for(foreground=Fails())
+    authorizer._foreground.go.set()  # noqa: SLF001
+    token = agreement()
+    assert await authorizer("Click Next repeatedly", CLICK, always_ask=True, repeat=token) is None
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    authorizer.step_ended("tool_result", {"result": "A desktop input event was sent."})
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    assert authorizer._agent_app is None and not authorizer._aimed  # noqa: SLF001 - a click whose end is unread aims nothing
+
+
+async def test_any_other_step_is_read_before_step_ended_returns_as_before():
+    import threading
+
+    front = SlowFront()
+    front.go.set()
+    authorizer, _, _ = authorizer_for(foreground=front)
+    assert await authorizer("Click Next", CLICK) is None  # no agreement: an ordinary step
+    authorizer.step_ended("tool_result", {"result": "A desktop input event was sent."})
+    assert front.reads[-1] == threading.current_thread().name and authorizer._agent_app == 7  # noqa: SLF001
+    assert authorizer._noting is None  # noqa: SLF001
+
+
+async def test_giving_your_app_back_waits_for_the_read_of_where_the_loop_left_the_front_app():
+    import asyncio
+
+    front = SlowFront(app=7)
+    front.go.set()
+    authorizer, _, _ = authorizer_for(foreground=front)
+    authorizer._user_app = 3  # noqa: SLF001 - your app, in front before the loop took over
+    token = agreement()
+    assert await authorizer("Click Next repeatedly", CLICK, always_ask=True, repeat=token) is None
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    front.go.clear()
+    authorizer.step_ended("tool_result", {"result": "A desktop input event was sent."})
+    asyncio.get_running_loop().call_later(0.05, front.go.set)
+    await asyncio.to_thread(authorizer.ended, False)
+    assert front.brought_back == [3]  # the read said the loop left app 7 in front, and 7 is still there
+
+
+async def test_a_look_during_a_loop_click_leaves_the_clicks_accounting_alone():
+    """Review: the loop's background read runs while its click is in flight. Through may_look it keeps the click's
+    code, so step_ended notes where the click left the front app, and a pause waits for the click to end."""
+    import threading
+
+    front = SlowFront()
+    front.go.set()
+    authorizer, _, _ = authorizer_for(foreground=front)
+    authorizer._user_app = 3  # noqa: SLF001
+    token = agreement()
+    assert await authorizer("Click Next repeatedly", CLICK, always_ask=True, repeat=token) is None
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    assert await authorizer.may_look('computer.app("Wizard").read(view="image")') is None  # the background read
+    assert authorizer._step == CLICK  # noqa: SLF001
+    authorizer.paused(by_your_input=False)
+    assert front.brought_back == [] and authorizer._give_back_after_step  # noqa: SLF001 - not under the click
+    authorizer.step_ended("tool_result", {"result": "A desktop input event was sent."})
+    assert front.brought_back == [3] and authorizer._agent_app == 3  # noqa: SLF001 - then, after it
+
+
+async def test_a_front_read_that_fails_or_is_cancelled_counts_as_none_and_never_sticks():
+    import asyncio
+    import concurrent.futures
+
+    authorizer, _, _ = authorizer_for(foreground=SlowFront())
+    token = agreement()
+    authorizer._foreground.go.set()  # noqa: SLF001
+    assert await authorizer("Click Next repeatedly", CLICK, always_ask=True, repeat=token) is None
+    broken = concurrent.futures.Future()
+    broken.set_exception(RuntimeError("pool"))
+    authorizer._noting = (broken, CLICK, True)  # noqa: SLF001
+    assert await authorizer("Click Next", CLICK, repeat=token) is None
+    assert authorizer._noting is None and authorizer._agent_app is None  # noqa: SLF001
+    cancelled = concurrent.futures.Future()
+    cancelled.cancel()
+    authorizer._noting = (cancelled, CLICK, True)  # noqa: SLF001
+    assert await authorizer("Click Next", CLICK, repeat=token) is None and authorizer._noting is None  # noqa: SLF001
+    authorizer._noting = (concurrent.futures.Future(), CLICK, True)  # noqa: SLF001 - never answers
+    waiting = asyncio.ensure_future(authorizer("Click Next", CLICK, repeat=token))
+    await asyncio.sleep(0.02)
+    waiting.cancel()
+    try:
+        await waiting
+    except asyncio.CancelledError:
+        pass
+    assert authorizer._noting is None  # noqa: SLF001
+    assert await authorizer("Click Next", CLICK, repeat=token) is None  # later calls are not stuck
+    pending = concurrent.futures.Future()
+    pending.set_exception(OSError("x"))
+    authorizer._noting = (pending, CLICK, True)  # noqa: SLF001
+    authorizer.give_back()
+    assert authorizer._noting is None  # noqa: SLF001

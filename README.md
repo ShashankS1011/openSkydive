@@ -501,7 +501,7 @@ Private mode for one app, and Dry run and Guide modes. See [Acknowledgements](#a
 
 ### Is openSkydive affiliated with OpenAI?
 
-No. openSkydive is an independent project by [ThinkFlowLab](https://thinkflowlab.ai/).
+No. openSkydive is an independent project by [ThinkFlow Lab](https://thinkflowlab.ai/).
 
 ## Build the installers
 

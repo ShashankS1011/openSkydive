@@ -17,8 +17,15 @@ MAX_TOKENS_VARIABLE = "OPENSKYDIVE_MAX_TOKENS"
 # Each call's output limit. Unset, OpenRouter reserves the model's maximum against the balance,
 # so a small balance fails every call; one step of computer use needs far less.
 MAX_OUTPUT_TOKENS = 8192
-# Most providers are reached through their OpenAI-compatible endpoint, which has no prompt caching.
+# Most providers are reached through their OpenAI-compatible endpoint.
 CLIENT_PROVIDER = "OpenAI"
+# OpenRouter caches an Anthropic model's prompt only where the request marks it with cache_control. openJiuwen's
+# OpenAI client adds the marks (the last tool, the first message, the end of the prefix shared with the previous
+# call and the last message) once told the endpoint is OpenRouter; without it no mark is sent and no call hits.
+OPENROUTER_PROFILE = "openrouter"
+# The model makers whose models openJiuwen marks there (its OPENROUTER_EXPLICIT_PROMPT_CACHING_PROVIDERS). Other
+# models get no profile: openJiuwen would only log a warning on every call that it adds no marks for them.
+_OPENROUTER_CACHED_MAKERS = frozenset({"anthropic", "qwen"})
 # Provider anthropic is reached through openJiuwen's Anthropic client (the Messages API), which marks the
 # tools, the system prompt and the conversation for prompt caching: each step's call then reads the long
 # unchanged prefix from the cache.
@@ -76,12 +83,19 @@ class ModelSettings:
     model: str
     client_provider: str = CLIENT_PROVIDER
     max_tokens: int = MAX_OUTPUT_TOKENS
+    endpoint_profile: str | None = None
 
 
 def checks_thinking_history(model: str) -> bool:
     """Whether this Anthropic model refuses a thinking block sent back after earlier messages changed."""
     found = _CLAUDE_VERSION.match(model.strip().lower())
     return bool(found) and (int(found[1]), int(found[2] or 0)) >= _CHECKS_THINKING_FROM
+
+
+def _openrouter_caches(model: str) -> bool:
+    """Whether openJiuwen marks this OpenRouter model's prompt for caching: maker/model, read as it reads it."""
+    maker, slash, _ = model.partition("/")
+    return bool(slash) and maker.lstrip("~").lower() in _OPENROUTER_CACHED_MAKERS
 
 
 def _is_set(env: Mapping[str, str], variable: str) -> bool:
@@ -106,6 +120,8 @@ def resolve(provider: str, model: str, env: Mapping[str, str]) -> ModelSettings:
         raise MissingKey(key_env, name)
     if name == "anthropic":
         return ModelSettings(api_base=api_base, api_key_env=key_env, model=model, client_provider=ANTHROPIC_CLIENT)
+    if name == "openrouter" and _openrouter_caches(model):
+        return ModelSettings(api_base=api_base, api_key_env=key_env, model=model, endpoint_profile=OPENROUTER_PROFILE)
     return ModelSettings(api_base=api_base, api_key_env=key_env, model=model)
 
 

@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::agent::ExitHook;
+use crate::agent::{Agent, ExitHook, Sink};
+use crate::backend::Invocation;
+use crate::key_hold;
 
 /// How long past the agreement's own end the bar stays click-through without hearing `free`.
 pub const GRACE_MS: u64 = 5_000;
@@ -48,6 +50,48 @@ pub fn exit_hook(on_main: OnMain) -> ExitHook {
 pub fn webview_may_send(line: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(line) else { return true };
     field(&value, "type") != Some("hands_ready")
+}
+
+/// The agent, set up to put the bar back each time its bridge exits or closes its output.
+pub fn new_agent(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink, on_main: OnMain) -> Agent {
+    let agent = Agent::new(invocation, sink);
+    agent.on_exit(exit_hook(on_main));
+    agent
+}
+
+/// A command line from the overlay's page that may go on to the bridge, with the waiting request of another agent
+/// whose task it starts.
+pub struct FromWebview<R> {
+    pub line: String,
+    pub remote: Option<(String, R)>,
+}
+
+/// Takes a command line from the overlay's page on its way to the bridge. `None` for a line the page may not send.
+/// Otherwise the agreement hears the line on the main thread, queued ahead of anything the bridge answers; a task it
+/// starts while another agent's request waits (`take_remote`) is marked as started remotely and gets no agreement.
+pub fn from_webview<R>(line: String, take_remote: impl FnOnce() -> Option<R>, on_main: &OnMain) -> Option<FromWebview<R>> {
+    if !webview_may_send(&line) {
+        return None;
+    }
+    let remote = started_task(&line).and_then(|task| Some((task, take_remote()?)));
+    let remote_task = remote.as_ref().map(|(task, _)| task.clone());
+    let seen = line.clone();
+    on_main(Box::new(move |hands, host| {
+        hands.sent(&seen, host);
+        if let Some(task) = remote_task {
+            hands.started_remotely(&task);
+        }
+    }));
+    Some(FromWebview { line, remote })
+}
+
+/// The task id of a `start` or `drive` command line.
+fn started_task(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if !["start", "drive"].contains(&field(&value, "type")?) {
+        return None;
+    }
+    field(&value, "task").map(str::to_string)
 }
 
 fn stop_command(task: &str) -> String {
@@ -144,6 +188,14 @@ impl Hands {
     pub fn started_remotely(&mut self, task: &str) {
         if self.running.as_deref() == Some(task) {
             self.remote = Some(task.to_string());
+        }
+    }
+
+    /// Esc has been let go for a step of `task` that presses keys: the bridge hears `keys_ready`, except while the
+    /// agreement holds Esc as the stop key.
+    pub fn keys_let_go(&self, task: &str, host: &mut dyn Host) {
+        if self.busy.is_none() {
+            host.send(&key_hold::ready_command(task));
         }
     }
 
@@ -730,6 +782,99 @@ mod tests {
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         let guard = state.lock().unwrap();
         assert_restored(&guard.0, &guard.1);
+    }
+
+    /// An `OnMain` that runs each action at once on `state`, and counts the runs.
+    fn run_here(state: &Arc<std::sync::Mutex<(Hands, FakeHost)>>) -> (OnMain, Arc<std::sync::atomic::AtomicUsize>) {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (shared, counted) = (state.clone(), runs.clone());
+        let on_main: OnMain = Arc::new(move |act| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut guard = shared.lock().unwrap();
+            let (hands, host) = &mut *guard;
+            act(hands, host);
+        });
+        (on_main, runs)
+    }
+
+    #[test]
+    fn the_agent_puts_the_bar_back_when_its_bridge_exits() {
+        let state = Arc::new(std::sync::Mutex::new(in_force()));
+        let (on_main, runs) = run_here(&state);
+        let (tx, exits) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let counting: OnMain = Arc::new(move |act| {
+            on_main(act);
+            tx.lock().unwrap().send(()).unwrap();
+        });
+        let invocation = || Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line; exit 0".into()],
+            cwd: "/".into(),
+            env: vec![],
+        };
+        let agent = new_agent(invocation, Arc::new(|_| {}), counting);
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
+        exits.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let guard = state.lock().unwrap();
+        assert_restored(&guard.0, &guard.1);
+    }
+
+    #[test]
+    fn the_overlays_page_cannot_send_hands_ready_through_the_core() {
+        let state = Arc::new(std::sync::Mutex::new(in_force()));
+        let (on_main, runs) = run_here(&state);
+        let passed = from_webview::<()>(ready_command("t1", "a1", true), || panic!("not a start"), &on_main);
+        assert!(passed.is_none());
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(state.lock().unwrap().0.is_busy());
+    }
+
+    #[test]
+    fn a_line_from_the_overlays_page_reaches_the_agreement_before_the_bridge() {
+        let state = Arc::new(std::sync::Mutex::new(in_force()));
+        let (on_main, runs) = run_here(&state);
+        let stop = r#"{"dir":"command","type":"stop","task":"t1"}"#;
+        let passed = from_webview::<()>(stop.into(), || panic!("a stop answers no request"), &on_main).unwrap();
+        assert_eq!(passed.line, stop);
+        assert!(passed.remote.is_none());
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let guard = state.lock().unwrap();
+        assert_restored(&guard.0, &guard.1);
+    }
+
+    #[test]
+    fn a_task_the_overlay_starts_for_another_agent_gets_no_area_agreement() {
+        let state = Arc::new(std::sync::Mutex::new((Hands::new(), FakeHost { clock: CLOCK, ..FakeHost::default() })));
+        let (on_main, _) = run_here(&state);
+        let passed = from_webview(START.into(), || Some("reply"), &on_main).unwrap();
+        assert_eq!(passed.remote, Some(("t1".to_string(), "reply")));
+        let mut guard = state.lock().unwrap();
+        let (hands, host) = &mut *guard;
+        hands.received(&busy("t1", "a1", NOW + 30_000), NOW, host);
+        assert!(!hands.is_busy());
+        assert_eq!(host.sent, [ready(false)]);
+        drop(guard);
+        // With no request waiting, the same start may have one.
+        let state = Arc::new(std::sync::Mutex::new((Hands::new(), FakeHost { clock: CLOCK, ..FakeHost::default() })));
+        let (on_main, _) = run_here(&state);
+        let passed = from_webview::<()>(START.into(), || None, &on_main).unwrap();
+        assert!(passed.remote.is_none());
+        let mut guard = state.lock().unwrap();
+        let (hands, host) = &mut *guard;
+        hands.received(&busy("t1", "a1", NOW + 30_000), NOW, host);
+        assert!(hands.is_busy());
+    }
+
+    #[test]
+    fn keys_ready_is_sent_unless_the_agreement_holds_esc() {
+        let (hands, mut host) = running();
+        hands.keys_let_go("t1", &mut host);
+        assert_eq!(host.sent, [json!({"dir":"command","type":"keys_ready","task":"t1"})]);
+        let (hands, mut host) = in_force();
+        hands.keys_let_go("t1", &mut host);
+        assert!(host.calls.is_empty());
     }
 
     #[test]

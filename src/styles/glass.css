@@ -187,7 +187,20 @@ body {
 
 .turns { list-style: none; margin: 0; padding: 8px 0 0 10px; }
 .turns li { display: flex; flex-direction: column; gap: 2px; padding: 6px 2px; font-size: 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-.turn-request { color: var(--meta); }
+.turn-request { color: var(--meta); overflow-wrap: anywhere; }
+/* While a question is open, a request in the history takes at most two lines, so the question stays near the top. */
+.turn-request[data-folded] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.turn-more {
+  align-self: flex-start;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--blue);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+}
 .turn-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .now { padding: 10px 0 6px 10px; }
@@ -254,14 +267,21 @@ body {
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.18);
 }
-/* With a picture the question may be taller than the panel: its buttons stay in view as the panel scrolls. */
-.ask[data-picture] > .actions {
+/* The question's footer: the scroll hint, when there is one, on its own line over the answer buttons. */
+.ask-foot { flex: 1 1 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ask-foot:not(:has(> .scroll-hint)):has(> .actions:empty) { display: none; }
+/* With a picture the question may be taller than the panel: its footer stays in view as the panel scrolls. */
+.ask[data-picture] > .ask-foot {
   position: sticky;
   bottom: 0;
-  flex: 1 1 100%;
   padding: 6px 0;
   background: rgba(28, 28, 32, 0.92);
 }
+/* Text on the left, "Show the rest" at the right end: never where Allow, the first answer button, appears below. */
+.scroll-hint { align-self: stretch; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--amber); }
+.scroll-hint-text { flex: 1; min-width: 0; }
+.scroll-hint .show-rest { flex: none; margin-left: auto; height: 28px; padding: 0 10px; font-size: 12px; }
+.scroll-hint .show-rest:disabled { opacity: 0.45; cursor: default; }
 .detail { font-size: 13px; color: var(--meta); }
 .panel-head .dot[data-tone="green"], .panel-head .dot[data-tone="red"] { animation: none; }
 .panel .row { display: flex; align-items: center; gap: 8px; }
