@@ -78,6 +78,25 @@ class RunTimesTest(unittest.TestCase):
         self.assertIn("20261217-110000-42-000002", result.stdout)
         self.assertNotIn("20261217-100000-42-000001", result.stdout)
 
+    def test_an_unreadable_log_is_named_on_stderr_and_still_gets_a_row(self) -> None:
+        path = write_log(self.folder, "20261217-120000-42-000003.jsonl",
+                         [{"event": "run_ended", "t_ms": 1000.0, "result": "answered"}])
+        path.chmod(0o000)
+        try:
+            try:
+                path.read_bytes()
+            except OSError:
+                pass
+            else:
+                self.skipTest("this user can read a file with no read permission (root, or Windows)")
+            result = self.run_script(str(self.folder))
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(path), result.stderr)
+        rows = {line.split()[0]: line.split() for line in result.stdout.splitlines() if line.split()}
+        self.assertEqual(rows["20261217-120000-42-000003"][1], "-")
+
     def test_no_logs_is_an_error_that_says_where_it_looked(self) -> None:
         empty = self.folder / "empty"
         empty.mkdir()

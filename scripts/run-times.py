@@ -16,8 +16,9 @@ tool calls, which run through the driver; steps is the run and check of each `ru
 step, already counted in driver and shown on its own; total is the whole run. A phase a
 run never reached is `-`, and each median is over the runs that reached it.
 
-Only file names, numbers and the run's result word are printed: no task text, typed text,
-window title or code, whether or not a log line holds any.
+Only file names and paths, numbers and the run's result word are printed: no task text, typed
+text, window title or code, whether or not a log line holds any. A log that cannot be read is
+named on stderr and still gets a row.
 """
 
 import argparse
@@ -69,7 +70,8 @@ def summarise(path: Path) -> dict:
     last = 0.0
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except OSError as error:
+        print(f"Could not read {path}: {error.strerror or type(error).__name__}.", file=sys.stderr)
         lines = []
     for line in lines:
         try:
