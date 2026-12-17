@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from openskydive_bridge.failure import reason_for
-from openskydive_bridge.model_config import ANTHROPIC_CLIENT, CUSTOM_BASE_VARIABLE, ConfigError, MissingKey, ModelSettings, from_env
+from openskydive_bridge.model_config import ANTHROPIC_CLIENT, CUSTOM_BASE_VARIABLE, PROVIDER_VARIABLE, ConfigError, MissingKey, ModelSettings, from_env
 from openskydive_bridge.redact import Redactor, scrub_tree
 
 Importer = Callable[[str], ModuleType]
@@ -101,6 +101,9 @@ def _is_chat_answer(answer: bytes, messages_api: bool = False) -> bool:
 
 def probe(ping: bool, env: Mapping[str, str], load: Importer, send: Sender) -> Probe:
     runtime = runtime_problem(load)
+    # Demo is scripted: no model settings to resolve and nothing to ping.
+    if (env.get(PROVIDER_VARIABLE) or "").strip().lower() == "demo":
+        return Probe(runtime=runtime, model=None, ping=None)
     try:
         settings = from_env(env)
     except MissingKey as error:

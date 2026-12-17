@@ -40,6 +40,8 @@ export interface HistoryItem {
 export interface KeyStatus {
   variable: string | null;
   found: boolean;
+  /** True when the Demo model is chosen: it needs no key and no permissions. */
+  demo?: boolean;
 }
 
 export interface UpdateStatus {

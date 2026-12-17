@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const PROVIDERS: [&str; 7] = [
+pub const PROVIDERS: [&str; 8] = [
     "openrouter",
     "anthropic",
     "openai",
@@ -11,6 +11,7 @@ pub const PROVIDERS: [&str; 7] = [
     "ollama",
     "lmstudio",
     "custom",
+    "demo",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,18 @@ impl ModelRef {
 }
 
 impl ModelRef {
+    /// The scripted Demo: no model runs, nothing is sent over the network, and nothing is clicked.
+    pub fn demo() -> Self {
+        Self {
+            provider: "demo".into(),
+            model: "scripted".into(),
+        }
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.provider == "demo"
+    }
+
     /// The variables that tell the bridge which model to use.
     pub fn env(&self) -> [(String, String); 2] {
         [
@@ -100,6 +113,14 @@ mod tests {
                 ("OPENSKYDIVE_MODEL".to_string(), "llama3".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn the_demo_model_parses_and_is_named() {
+        let parsed = ModelRef::parse("demo/scripted").unwrap();
+        assert_eq!(parsed, ModelRef::demo());
+        assert!(parsed.is_demo());
+        assert!(!ModelRef::parse("ollama/llama3").unwrap().is_demo());
     }
 
     #[test]

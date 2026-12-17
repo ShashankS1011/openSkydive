@@ -69,6 +69,11 @@ def test_a_helper_that_cannot_run_gives_its_reason() -> None:
     assert result.runtime == "The agent's native helper is not usable: the helper is not signed"
 
 
+def test_demo_needs_no_key_and_is_never_pinged() -> None:
+    env = {"OPENSKYDIVE_PROVIDER": "demo", "OPENSKYDIVE_MODEL": "scripted"}
+    assert probe(True, env, READY, never) == Probe(runtime=None, model=None, ping=None)
+
+
 def test_an_unknown_provider_is_a_model_problem() -> None:
     result = probe(False, {"OPENSKYDIVE_PROVIDER": "acme"}, READY, never)
     assert result.model is not None and "acme" in result.model

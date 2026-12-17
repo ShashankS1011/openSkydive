@@ -156,6 +156,11 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_provider_needs_no_key() {
+        assert_eq!(key_variable("demo"), None);
+    }
+
+    #[test]
     fn only_known_variables_can_be_stored() {
         assert!(store_key(&MemoryVault::default(), "PATH", "x").is_err());
         assert!(store_key(&MemoryVault::default(), "OPENROUTER_API_KEY", "sk").is_ok());

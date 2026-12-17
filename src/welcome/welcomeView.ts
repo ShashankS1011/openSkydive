@@ -21,6 +21,8 @@ export interface WelcomeApi {
   resetPermission(permission: PermissionStep): Promise<void>;
   keyStatus(): Promise<KeyStatus>;
   storeKey(variable: string, key: string): Promise<void>;
+  /** Chooses the scripted Demo model, which needs no key and no permissions. */
+  useDemo(): Promise<void>;
   /** The keys that open the bar, such as "Alt+Space". */
   openShortcut(): Promise<string>;
   close(): void;
@@ -74,9 +76,12 @@ const PROVIDERS: Record<string, { name: string; where: string }> = {
 
 export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, timer: Timer = browserTimer): Promise<void> {
   const platform = api.platform();
+  let key = await api.keyStatus();
   let granted: Permissions;
   try {
-    granted = platform === "mac" ? await api.permissions() : { accessibility: true, screen: true };
+    // Demo needs neither permission, so it is not blocked when the helper is not set up.
+    granted =
+      platform === "mac" && key.demo !== true ? await api.permissions() : { accessibility: true, screen: true };
   } catch (error) {
     root.replaceChildren(
       el("main", { class: "welcome" }, [
@@ -87,16 +92,18 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
     );
     return;
   }
-  let key = await api.keyStatus();
   const shortcut = keysLabel(await api.openShortcut(), platform);
   const keyNeeded = (): boolean => key.variable !== null && !key.found;
 
-  const steps: Step[] = [
-    ...(granted.accessibility ? [] : ["accessibility" as const]),
-    ...(granted.screen ? [] : ["screen" as const]),
-    ...(keyNeeded() ? ["key" as const] : []),
-    "ready",
-  ];
+  const steps: Step[] =
+    key.demo === true
+      ? ["ready"]
+      : [
+          ...(granted.accessibility ? [] : ["accessibility" as const]),
+          ...(granted.screen ? [] : ["screen" as const]),
+          ...(keyNeeded() ? ["key" as const] : []),
+          "ready",
+        ];
   let index = 0;
   let stopPolling: () => void = () => {};
 
@@ -172,16 +179,39 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
         save.disabled = false;
       }
     }
+    const demo = button("Use Demo instead", "", () => void chooseDemo());
+    async function chooseDemo(): Promise<void> {
+      demo.disabled = true;
+      try {
+        await api.useDemo();
+        key = { variable: null, found: true, demo: true };
+        next();
+      } catch (failure) {
+        error.textContent = failure instanceof Error ? failure.message : String(failure);
+        demo.disabled = false;
+      }
+    }
     return [
       el("h1", {}, [`Paste your ${provider.name} key`]),
       el("p", {}, [`Get one at ${provider.where}. It is kept in the system keychain and given only to the agent on this computer.`]),
       el("div", { class: "key-row" }, [field, save]),
       error,
-      actions(button("Not now", "", next)),
+      el("p", { class: "hint" }, [
+        "No key? Demo plays a scripted task. No model runs, nothing is sent over the network, and nothing is clicked or typed.",
+      ]),
+      actions(demo, button("Not now", "", next)),
     ];
   }
 
   function readyPage(): HTMLElement[] {
+    const howDemo = el("p", {}, [
+      `Demo is on: it plays a scripted task. No model runs, nothing is sent over the network, and nothing is clicked or typed. Press `,
+      el("kbd", {}, [shortcut]),
+      `, then say or type anything to play it. Pick a real model in Settings → Models when you have a key.`,
+    ]);
+    if (key.demo === true) {
+      return [el("h1", {}, ["You're set"]), howDemo, actions(button("Start", "primary", () => api.close()))];
+    }
     const missing = [
       ...(granted.accessibility ? [] : ["Accessibility"]),
       ...(granted.screen ? [] : ["Screen Recording"]),

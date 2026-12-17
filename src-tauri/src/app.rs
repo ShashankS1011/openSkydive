@@ -105,15 +105,16 @@ fn hidden_from_capture() -> bool {
 }
 
 /// True when the scripted demo agent runs instead of a model (scripts/start.sh --demo).
-fn demo() -> bool {
+fn demo_from_env() -> bool {
     std::env::var("OPENSKYDIVE_FAKE").is_ok_and(|v| v == "1")
 }
 
-fn bridge_invocation(app: &AppHandle) -> Invocation {
-    let settings = app.state::<Core>().store.load();
-    let dir = bridge_dir(app.path().resource_dir().ok());
-    let fake = demo();
-    let mut invocation = Invocation::bridge(&dir, fake, cfg!(windows));
+/// How to start the bridge for `settings`, before any key is added. Choosing the Demo model
+/// starts the scripted agent (`--fake`), as `scripts/start.sh --demo` does: no model, no
+/// network and no clicks, so no key is looked up for it.
+fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, windows: bool) -> Invocation {
+    let fake = env_fake || settings.model.is_demo();
+    let mut invocation = Invocation::bridge(dir, fake, windows);
     invocation.env.extend(settings.model.env());
     if !settings.confirm_risky {
         invocation.args.push("--no-confirm".into());
@@ -127,6 +128,13 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     let pause = if settings.pause_on_input { "1" } else { "0" };
     invocation.env.push(("OPENSKYDIVE_PAUSE_ON_INPUT".into(), pause.into()));
     invocation.env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+    invocation
+}
+
+fn bridge_invocation(app: &AppHandle) -> Invocation {
+    let settings = app.state::<Core>().store.load();
+    let dir = bridge_dir(app.path().resource_dir().ok());
+    let mut invocation = invocation_for(&settings, &dir, demo_from_env(), cfg!(windows));
     if let Some(name) = key_variable(&settings.model.provider) {
         if let Some(value) = keys::find_key(name, &login_env::lookup, &SystemVault) {
             invocation.env.push((name.into(), value));
@@ -629,12 +637,12 @@ fn clear_history(core: tauri::State<'_, Core>) -> Result<(), String> {
 /// Async, so a slow login shell never holds up the main thread.
 #[tauri::command]
 async fn key_status(app: AppHandle) -> serde_json::Value {
-    let provider = app.state::<Core>().store.load().model.provider;
-    let variable = key_variable(&provider);
+    let model = app.state::<Core>().store.load().model;
+    let variable = key_variable(&model.provider);
     let found = variable
         .map(|name| keys::find_key(name, &login_env::lookup, &SystemVault).is_some())
         .unwrap_or(true);
-    serde_json::json!({ "variable": variable, "found": found })
+    serde_json::json!({ "variable": variable, "found": found, "demo": model.is_demo() })
 }
 
 #[tauri::command]
@@ -675,8 +683,13 @@ fn close_welcome(app: AppHandle) {
 
 /// Whether the agent is missing a permission or its key, so the welcome window should open.
 fn needs_welcome(app: &AppHandle) -> bool {
+    let model = app.state::<Core>().store.load().model;
+    // Demo clicks nothing and calls no model, so it needs neither permission nor a key.
+    if model.is_demo() {
+        return false;
+    }
     let granted = permissions::check(&bridge_dir(app.path().resource_dir().ok())).is_ok_and(|p| p.all());
-    let provider = app.state::<Core>().store.load().model.provider;
+    let provider = model.provider;
     let key =
         key_variable(&provider).is_none_or(|name| keys::find_key(name, &login_env::lookup, &SystemVault).is_some());
     !(granted && key)
@@ -1233,7 +1246,7 @@ pub fn run() {
             let watcher = handle.clone();
             std::thread::spawn(move || watch_updates(watcher, nudges));
             show_mascot(&handle, settings.appearance == Appearance::Mascot);
-            if !demo() {
+            if !demo_from_env() {
                 // The check starts the helper and may ask the login shell for the key: off the main thread.
                 let checking = handle.clone();
                 std::thread::spawn(move || {
@@ -1295,6 +1308,28 @@ mod tests {
         let alpha = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
         let corners = [alpha(0, 0), alpha(w - 1, 0), alpha(0, h - 1), alpha(w - 1, h - 1)];
         (corners.into_iter().max().unwrap(), rgba.chunks(4).any(|pixel| pixel[3] == 255))
+    }
+
+    #[test]
+    fn choosing_demo_starts_the_bridge_with_fake_and_no_key_variable() {
+        let settings = Settings {
+            model: crate::model_ref::ModelRef::demo(),
+            ..Settings::default()
+        };
+        let invocation = invocation_for(&settings, std::path::Path::new("/bridge"), false, false);
+        assert!(invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
+        assert!(invocation
+            .env
+            .contains(&("OPENSKYDIVE_PROVIDER".to_string(), "demo".to_string())));
+        assert_eq!(key_variable(&settings.model.provider), None);
+    }
+
+    #[test]
+    fn a_real_model_does_not_start_the_bridge_with_fake() {
+        let invocation = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), false, false);
+        assert!(!invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
+        let from_env = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), true, false);
+        assert!(from_env.args.iter().any(|arg| arg == "--fake"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { formatModelRef, parseModelRef } from "../core/modelRef";
+import { DEMO_MODEL, formatModelRef, isDemoModel, parseModelRef } from "../core/modelRef";
 import { ACTIONS, findClashes, isGlobal, keysLabel, keysOf, type Action, type Bindings, type Platform } from "../core/shortcuts";
 import { el } from "../ui/dom";
 import { VOICE_UNAVAILABLE } from "../ui/voice";
@@ -232,11 +232,22 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       });
       const status = await api.keyStatus();
       const statusLine = el("div", {}, [keyLine(status)]);
+      const demoOn = isDemoModel(settings.model);
+      const demo = el("button", { type: "button", class: "btn" }, [demoOn ? "Demo is on" : "Use Demo"]);
+      demo.disabled = demoOn;
+      demo.addEventListener("click", async () => {
+        if (await save({ ...settings, model: DEMO_MODEL }, into)) await show("models");
+      });
       into.append(
         field("Model", input, "provider/model, for example openrouter/anthropic/claude-haiku-5.5 or ollama/qwen3-vl"),
-        el("p", { class: "hint" }, ["Providers: openrouter, anthropic, openai, google, ollama, lmstudio, custom."]),
+        el("p", { class: "hint" }, ["Providers: openrouter, anthropic, openai, google, ollama, lmstudio, custom, demo."]),
         submit,
         statusLine,
+        el("h3", {}, ["Demo"]),
+        el("p", { class: "hint" }, [
+          "Demo plays a scripted task so you can see openSkydive work with no key. No model runs, nothing is sent over the network, and nothing is clicked or typed.",
+        ]),
+        demo,
       );
       if (status.variable !== null) into.append(...keyEntry(status.variable, statusLine));
     },

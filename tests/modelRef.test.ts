@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatModelRef, parseModelRef, PROVIDERS } from "../src/core/modelRef";
+import { DEMO_MODEL, formatModelRef, isDemoModel, parseModelRef, PROVIDERS } from "../src/core/modelRef";
 
 describe("parseModelRef", () => {
   it("splits the provider from a model id that itself contains a slash", () => {
@@ -25,6 +25,15 @@ describe("parseModelRef", () => {
 
   it.each(["", "openrouter", "openrouter/", "/model"])("rejects %j as incomplete", (text) => {
     expect(parseModelRef(text)).toEqual({ ok: false, error: "Use the form provider/model" });
+  });
+});
+
+describe("the Demo model", () => {
+  it("is demo/scripted and parses back", () => {
+    expect(DEMO_MODEL).toEqual({ provider: "demo", model: "scripted" });
+    expect(parseModelRef("demo/scripted")).toEqual({ ok: true, value: DEMO_MODEL });
+    expect(isDemoModel(DEMO_MODEL)).toBe(true);
+    expect(isDemoModel({ provider: "ollama", model: "llama3" })).toBe(false);
   });
 });
 

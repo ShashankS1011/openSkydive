@@ -322,6 +322,7 @@ provider through its OpenAI-compatible endpoint.
 | Ollama, on this computer | none |
 | LM Studio, on this computer | none |
 | Custom OpenAI-compatible URL | `OPENSKYDIVE_API_BASE`, and `OPENSKYDIVE_API_KEY` if it needs one |
+| Demo (`demo/scripted`), a scripted task | none; no model runs, nothing is sent over the network, and nothing is clicked |
 
 Error text in the overlay, in History and in the bridge's log shows `[redacted]` in place of a key. The bridge
 replaces the value of each variable above (8 characters or longer), and anything shaped like a key: a value of 16
@@ -479,7 +480,7 @@ the system's speech recognition may send your audio to Apple or Microsoft. Type 
 
 ### Can I try it without a key?
 
-Yes, from a checkout: `scripts/start.sh --demo` plays a scripted agent. It needs no key and clicks nothing.
+Yes. Pick **Demo** in Settings → Models, or in the Permissions and key window when no key is found. It plays a scripted task: no model runs, nothing is sent over the network, and nothing is clicked. From a checkout, `scripts/start.sh --demo` does the same.
 
 ### Will it click something I did not want?
 

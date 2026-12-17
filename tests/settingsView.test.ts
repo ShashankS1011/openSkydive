@@ -52,6 +52,7 @@ class FakeApi implements SettingsApi {
     this.keyFound = true;
   }
   async keyStatus() {
+    if (this.settings.model.provider === "demo") return { variable: null, found: true, demo: true };
     return { variable: "OPENROUTER_API_KEY", found: this.keyFound };
   }
   update: UpdateStatus = { current: "0.1.0", available: null };
@@ -226,6 +227,20 @@ describe("models", () => {
     api.keyFound = false;
     await open("models");
     expect(text()).toContain("OPENROUTER_API_KEY is not set");
+  });
+
+  it("offers Demo and says no model runs and nothing is clicked", async () => {
+    api.keyFound = false;
+    await open("models");
+    expect(text()).toContain("Demo");
+    expect(text()).toContain("No model runs");
+    expect(text()).toContain("nothing is clicked");
+    button("Use Demo").click();
+    await flush();
+    expect(api.saved.at(-1)?.model).toEqual({ provider: "demo", model: "scripted" });
+    expect(byLabel<HTMLInputElement>("Model").value).toBe("demo/scripted");
+    expect(text()).toContain("Demo is on");
+    expect(text()).toContain("needs no key");
   });
 });
 

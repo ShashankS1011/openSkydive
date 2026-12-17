@@ -30,6 +30,11 @@ class FakeApi implements WelcomeApi {
     this.stored.push([variable, key]);
     this.key = { ...this.key, found: true };
   };
+  demoUsed = 0;
+  useDemo = async (): Promise<void> => {
+    this.demoUsed += 1;
+    this.key = { variable: null, found: true, demo: true };
+  };
   openShortcut = async (): Promise<string> => "Alt+Space";
   close = (): void => void (this.closed = true);
 }
@@ -270,6 +275,27 @@ describe("welcome", () => {
     api.failCheck = true;
     await start();
     expect(root.textContent).toContain("scripts/start.sh");
+  });
+
+  it("offers Demo on the key page and needs no permissions or key after picking it", async () => {
+    await start();
+    await click("Not now");
+    await click("Not now");
+    expect(title()).toBe("Paste your OpenRouter key");
+    expect(root.textContent).toContain("No model runs");
+    expect(root.textContent).toContain("nothing is clicked");
+    await click("Use Demo instead");
+    expect(api.demoUsed).toBe(1);
+    expect(title()).toBe("You're set");
+    expect(root.textContent).toContain("Demo");
+    expect(root.textContent).not.toContain("can't act");
+  });
+
+  it("skips permissions and the key when Demo is already chosen", async () => {
+    api.key = { variable: null, found: true, demo: true };
+    await start();
+    expect(title()).toBe("You're set");
+    expect(root.textContent).toContain("Demo");
   });
 
   it("asks only for the key on Windows", async () => {
