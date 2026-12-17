@@ -44,7 +44,11 @@ or LM Studio. Claude Code, Codex, Cursor and other MCP clients can drive it too.
 
 Check a download against the latest release's
 [SHA256SUMS](https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/SHA256SUMS): save it next to
-the installer and run `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
+the installer and run `sha256sum -c --ignore-missing SHA256SUMS` (macOS:
+`shasum -a 256 -c --ignore-missing SHA256SUMS`). `--ignore-missing` skips the installers for the other systems,
+which you did not download. On Windows, run
+`Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256` in PowerShell and compare the hash it prints
+with the `openSkydive-Windows-setup.exe` line in `SHA256SUMS`.
 
 [All releases](https://github.com/ThinkFlowLab/openSkydive/releases) · [Run from source](#run-from-source) · [Build the installers yourself](docs/building.md)
 

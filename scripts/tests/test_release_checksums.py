@@ -32,6 +32,18 @@ class ReleaseChecksums(unittest.TestCase):
         download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
         self.assertIn("https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/SHA256SUMS", download)
 
+    def test_the_readme_check_works_with_one_installer_downloaded(self):
+        text = README.read_text()
+        download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
+        # Without --ignore-missing, checking one downloaded installer fails on the other two files.
+        self.assertIn("sha256sum -c --ignore-missing SHA256SUMS", download)
+        self.assertIn("shasum -a 256 -c --ignore-missing SHA256SUMS", download)
+
+    def test_the_readme_gives_a_windows_check(self):
+        text = README.read_text()
+        download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
+        self.assertIn("Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256", download)
+
 
 if __name__ == "__main__":
     unittest.main()
