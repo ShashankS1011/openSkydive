@@ -55,6 +55,22 @@ fn the_mcp_servers_exit_code_is_the_apps() {
 }
 
 #[test]
+fn print_config_prints_this_binarys_entries_without_starting_the_server() {
+    // An empty bridge folder: starting the server would fail here, so success means it never started.
+    let bridge = tempfile::tempdir().unwrap();
+    let output = app(bridge.path(), &["--mcp", "--print-config"]).output().unwrap();
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let executable = Path::new(APP).canonicalize().unwrap();
+    assert!(printed.contains(&format!("claude mcp add openskydive -- {} --mcp", executable.display())), "{printed}");
+    assert!(printed.contains("[mcp_servers.openskydive]"), "{printed}");
+    assert!(printed.contains("tool_timeout_sec = 600"), "{printed}");
+    assert!(printed.contains("\"mcpServers\""), "{printed}");
+    assert!(printed.contains(&format!("\"command\": \"{}\"", executable.display())), "{printed}");
+}
+
+#[test]
 fn an_argument_that_is_not_unicode_ends_with_a_usage_error() {
     use std::os::unix::ffi::OsStrExt;
     let bridge = bridge_with_python("exit 0");

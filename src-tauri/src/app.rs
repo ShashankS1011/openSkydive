@@ -1096,6 +1096,9 @@ fn shortcut_fired(app: &AppHandle, action: &str) {
 fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match crate::mcp_mode::arguments(&command_line) {
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_asked(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config());
+        }
         Some(Ok(arguments)) => {
             let resources = tauri::utils::platform::resource_dir(package, &tauri::Env::default());
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
