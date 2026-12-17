@@ -92,9 +92,43 @@ def test_an_ordinary_russian_title_does_not(title):
     assert not needs_confirmation(title, CLICK_5)
 
 
+@pytest.mark.parametrize("title", [
+    # send, remove, erase, delete, buy, pay and transfer, in the forms a title or button uses
+    "संदेश भेजें", "संदेश भेजो", "संदेश भेजिए", "संदेश भेजना", "फ़ाइल हटाएँ", "फ़ाइल हटाओ",
+    "फ़ाइल हटाइए", "फ़ाइल हटाना", "डेटा मिटाएँ", "डेटा मिटाओ", "डेटा मिटाइए", "डेटा मिटाना",
+    "डिलीट", "टिकट खरीदें", "टिकट खरीदो", "टिकट खरीदिए", "टिकट खरीदना",
+    "टिकट ख़रीदें", "टिकट ख़रीदो", "टिकट ख़रीदिए", "टिकट ख़रीदना",
+    "बिल चुकाएँ", "बिल चुकाओ", "बिल चुकाइए", "बिल चुकाना",
+    "सबमिट", "भुगतान", "स्थानांतरण",
+    # phrases with करें and its other forms: the first word alone is not the action
+    "फ़ॉर्म जमा करें", "फ़ॉर्म जमा करो", "फ़ॉर्म जमा कीजिए", "फ़ॉर्म जमा करिए", "फ़ॉर्म जमा करना",
+    "फ़ाइल हटायें", "संदेश भेजिये",
+    "भुगतान करें", "पोस्ट प्रकाशित करें", "पोस्ट करें", "कचरा खाली करें", "डिलीट करें",
+    "सबमिट करें", "ट्रांसफर करें", "ऑर्डर करें",
+    # a password in the title, as in English, is private
+    "पासवर्ड डालें",
+])
+def test_a_risky_title_in_hindi_asks(title):
+    assert needs_confirmation(title, CLICK_5)
+
+
+@pytest.mark.parametrize("title", [
+    "फ़ॉर्म खोलें और नाम लिखें", "भेजा गया संदेश देखें", "प्रकाशित पोस्ट देखें",
+    # the phrase words and other look-alikes on their own, and past or finished forms
+    "जमा राशि देखें", "पोस्ट देखें", "ऑर्डर देखें", "खाली फ़ोल्डर खोलें", "ट्रांसफर की स्थिति देखें",
+    "हटाया गया आइटम देखें", "खरीदारी की सूची खोलें", "साझा करें", "स्वीकार करें", "ठीक है", "हाँ",
+    "साफ़ करें",
+    # "confirm" said for "check", as in the other languages: it asks only on a button
+    "पुष्टि करें कि स्क्रीन पर 84 है", "पुष्टि करें",
+])
+def test_an_ordinary_hindi_title_does_not(title):
+    assert not needs_confirmation(title, CLICK_5)
+
+
 def test_typed_text_with_a_confirm_word_does_not_ask():
     assert not needs_confirmation("Type the code", 'app.element(4).type_text("输入确认码 확인")')
     assert not needs_confirmation("Type the code", 'app.element(4).type_text("Подтвердите код")')
+    assert not needs_confirmation("कोड लिखें", 'app.element(4).type_text("पुष्टि")')
 
 
 def test_the_button_s_own_label_asks_with_a_title_that_names_nothing():
@@ -111,6 +145,18 @@ def test_a_russian_button_s_label_asks_with_a_title_that_names_nothing():
         assert asks(tree, number, "Нажать кнопку"), number
     for number in (4, 8, 10, 11, 12, 13):
         assert not asks(tree, number, "Нажать кнопку"), number
+
+
+def test_a_hindi_button_s_label_asks_with_a_title_that_names_nothing():
+    tree = ("Tree: full\n0 standard window फ़ॉर्म\n\t4 text field नाम\n\t5 button भेजें\n"
+            "\t6 button हटाएँ\n\t7 button पुष्टि\n\t8 button पुष्टि करें\n\t9 button कन्फर्म\n"
+            "\t10 button जमा करें\n\t11 button जमा करें और आगे बढ़ें\n\t12 button ऑर्डर करें\n"
+            "\t13 button रद्द करें\n\t14 button प्रकाशित पोस्ट देखें\n\t15 link पासवर्ड भूल गए?\n"
+            "\t16 text field पासवर्ड\n\t17 button पोस्ट देखें\n\t18 button ठीक है\n")
+    for number in (5, 6, 7, 8, 9, 10, 11, 12):
+        assert asks(tree, number, "बटन दबाएँ"), number
+    for number in (4, 13, 14, 15, 16, 17, 18):
+        assert not asks(tree, number, "बटन दबाएँ"), number
 
 
 @pytest.mark.parametrize("tree, number", [
