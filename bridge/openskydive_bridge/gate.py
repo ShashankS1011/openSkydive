@@ -187,6 +187,8 @@ def risky_element(label: str) -> bool:
         if words and (_risky_label_word(words[0]) or _CHECKOUT.match(" ".join(words))
                       or _RISKY_HINDI_PHRASE.match(" ".join(words))
                       or _RISKY_HINDI_COMPOUND.match(" ".join(words))
+                      or (len(words) <= 4 and (_RISKY_HINDI_PHRASE.search(" ".join(words))
+                                               or _RISKY_HINDI_COMPOUND.search(" ".join(words))))
                       or _CONFIRM_HINDI_PHRASE.match(" ".join(words))
                       or (len(words) <= 2 and any(map(_risky_label_word, words)))
                       or (len(words) <= 4 and any(_risky_label_word(w) and not _POST.fullmatch(w) for w in words))):
