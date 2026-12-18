@@ -55,8 +55,8 @@ class MacForeground:
             asn = _lsappinfo("front").strip()
             if not asn:
                 return None
-            found = _PID.search(_lsappinfo("info", "-only", "pid", asn))
-            bundle = _BUNDLE_ID.search(_lsappinfo("info", "-only", "bundleid", asn))
+            info = _lsappinfo("info", "-only", "pid", "-only", "bundleid", asn)  # one call for both (2 before)
+            found, bundle = _PID.search(info), _BUNDLE_ID.search(info)
         except (OSError, subprocess.SubprocessError):
             return None
         if bundle is not None and bundle.group(1) == OWN_BUNDLE_ID:

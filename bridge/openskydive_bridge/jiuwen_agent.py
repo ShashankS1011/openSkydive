@@ -72,6 +72,47 @@ def chosen(env) -> bool:
 AUTHORIZER_PARTS = ("revoke", "revoke_all", "user_moved", "hands_busy", "hands_free", "holds", "saw", "may_look")
 
 
+POINTER = "COMPUTER_USE_POINTER"  # the driver's switch for its agent cursor (SHOW-02), read once when it starts
+
+
+def driver_env(env, area_possible: bool) -> dict[str, str]:
+    """What the bridge adds to the driver's launch environment: its agent cursor off where watch_and_click's area
+    mode can run, unless ``COMPUTER_USE_POINTER`` is set (the driver then gets that value, as it always has).
+
+    The cursor is drawn by the driver around each click and roughly triples a click's time (QA, the area loop:
+    362 ms with it, 108 ms without), which leaves no room in ``watch_area.MAX_AGE``. The driver reads the switch
+    once, when it starts, and one driver serves the whole run, so it cannot be off for the area loop alone: where
+    the local model can run, it is off for the run. What shows the agent at work instead: the overlay's own step
+    titles and questions (the area mode's with its picture of the area and the target), and the pill while the
+    area loop clicks. Nothing that stops a run reads the cursor (``desk_input`` reads the real pointer).
+    """
+    if POINTER in env or not area_possible:
+        return {}
+    return {POINTER: "0"}
+
+
+def with_driver_env(config, extra: dict[str, str]):
+    """``config`` (computer-use's ``AgentConfig``) with ``extra`` in its driver's launch environment."""
+    if not extra:
+        return config
+    import dataclasses
+
+    mcp = config.mcp_config()
+    return dataclasses.replace(config, mcp=dataclasses.replace(mcp, env={**mcp.env, **extra}))
+
+
+def area_possible(env, system: str | None = None) -> bool:
+    """Where watch_and_click's area mode may be offered, as far as can be told before the driver starts: a local
+    model that is not on the CPU, on macOS or Windows (``jiuwen_local_tools.local_tools`` checks the rest)."""
+    import sys
+
+    from .locate_model import Unavailable, choose, cpu_named
+
+    if (system or sys.platform) not in ("darwin", "win32") or cpu_named(env):
+        return False
+    return not isinstance(choose(env), Unavailable)
+
+
 class JiuwenAgent(RealAgent):
     """The default agent's port, model, configuration and authorize rail, around a loop assembled here."""
 
@@ -124,12 +165,14 @@ class JiuwenAgent(RealAgent):
         log = self._run_log = RunLog.start(self._log_folder)
         log.mark("task_received", query_len=len(query))
         result = "failed"
+        self._runs += 1  # from the start, waiting for the build included (RealAgent._close_when_built)
         try:
+            # Taken from the start: a follow-up during the build is this run's next instruction, not a new task.
+            self._steering.started()
             if self._agent is None:
                 started = log.now()
-                self._build()
+                await self._built()  # off the event loop: a pause or a stop during it is heard (RealAgent._built)
                 log.mark("agent_built", ms=log.ms_since(started))
-            self._steering.started()
             answer = await super().run(query, conversation_id, on_event, authorize)
             # Instructions that came after the last model call: the next turn of the same run.
             while left := self._steering.take():
@@ -143,9 +186,13 @@ class JiuwenAgent(RealAgent):
             result = type(error).__name__
             raise
         finally:
+            self._runs -= 1
             self._steering.ended()
             log.mark("run_ended", result=result)
             self._run_log = RunLog.off()
+
+    def _config(self):
+        return with_driver_env(super()._config(), driver_env(self._env, area_possible(self._env)))
 
     def _record_plan(self, outcome) -> None:
         self._run_log.mark("plan", before=outcome.before, steps=outcome.records, complete=outcome.complete,
@@ -188,7 +235,7 @@ class JiuwenAgent(RealAgent):
 
         local, local_prompt = local_tools(
             self._env, call, self._gated, self._record_local, step=step, holds=self.holds, front=front_reader(),
-            **self._agreement_hooks())
+            look=self._looked, **self._agreement_hooks())
         options = {
             "card": card,
             "tools": [*toolkit.tools,
@@ -210,8 +257,7 @@ class JiuwenAgent(RealAgent):
             "enable_model_anomaly_detection_rail": False,
         }
         apply_deep_agent_parts(deep, resolve_deep_agent_parts(model, **options))
-        self._agent = Assembled(deep, toolkit, lambda: self._run_log)
-        return self._agent
+        return Assembled(deep, toolkit, lambda: self._run_log)
 
     def _rails(self, toolkit) -> list:
         from .jiuwen_rails import HintRail, SteeringRail, TimingRail
@@ -229,13 +275,15 @@ class JiuwenAgent(RealAgent):
             saw(text)
 
     async def _gated(self, title: str, code: str, *, risky: bool = False, always_ask: bool = False,
-                     repeat: object | None = None, probe: bool = False) -> str | None:
+                     repeat: object | None = None, probe: bool = False, preview: str | None = None,
+                     screen_text: list[str] | None = None, target: str | None = None) -> str | None:
         """The bridge's answer for one call; a call after a plan that ended the reply or the task is not asked about.
 
         ``risky`` (a run_plan step marked or found risky), ``always_ask`` and ``repeat``
-        (watch_and_click's one question, asked even with confirmations off, and its later clicks)
-        and ``probe`` (whether the code could run at all, asking nothing) are passed on only when
-        set, to the bridge's Authorizer; a computer_use call is judged by the gate as before.
+        (watch_and_click's one question, asked even with confirmations off, and its later clicks),
+        ``probe`` (whether the code could run at all, asking nothing), and ``preview``, ``screen_text``
+        and ``target`` (what the area mode shows with its question) are passed on only when set, to the
+        bridge's Authorizer, with the Authorizer's own names; a computer_use call is judged by the gate as before.
         """
         blocked = self._plans.blocked()
         if blocked is not None:
@@ -244,8 +292,9 @@ class JiuwenAgent(RealAgent):
             return STEERED_NOTE
         options: dict = {name: True for name, value in
                          (("risky", risky), ("always_ask", always_ask), ("probe", probe)) if value}
-        if repeat is not None:
-            options["repeat"] = repeat
+        options |= {name: value for name, value in
+                    (("repeat", repeat), ("preview", preview), ("screen_text", screen_text), ("target", target))
+                    if value is not None}
         note = await self._authorize(title, code, **options)
         # An instruction that came while the call was asked about is read before the call runs.
         return STEERED_NOTE if note is None and self.steered() else note

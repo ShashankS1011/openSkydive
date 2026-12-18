@@ -8,7 +8,10 @@ difference; a block differs above ``DIFFERS``. A changed block's neighbours are 
   wider or taller than ``OUTSIDE_SPAN`` of the window. A score or a timer changing is neither.
 * **Over the area**, against the picture before (cells that stay lit after a click do not add up):
   a patch of more than ``INSIDE_SHARE`` of the area is something that came over it.
-* **Text in the area** that the reference had not (numbers aside): a message over the area.
+* **Text in the area** that the reference had not (numbers aside): a message over the area. Text
+  recognition's misreadings are not new text: a line with no letter or digit (``||`` read off a grid
+  line, but also ``?`` or ``✕``), or a line the reference had, read in its place with one letter
+  swapped for a look-alike (``_misread``: "buy a lite" for "Buy a life").
 
 What these cannot see is said to the user when asked: a dimming overlay on a dark page, a small
 pop-up inside the area (the colour check of every click is what holds there), anything under
@@ -118,21 +121,82 @@ def wordy(text: str) -> bool:
     return any(ch.isalpha() for ch in text)
 
 
-def lines_in(lines, area: Box) -> list[str]:
-    """The text lines inside the area (their middle in it), as recognised."""
+def placed_lines_in(lines, area: Box) -> list[tuple[str, Box]]:
+    """The text lines inside the area (their middle in it), as recognised, each with its box."""
     found = []
     for text, box in lines:
         mx, my = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         if area[0] <= mx < area[2] and area[1] <= my < area[3]:
-            found.append(text)
+            found.append((text, tuple(box)))
     return found
 
 
-def new_text(reference: list[str], now: list[str]) -> str | None:
-    """A line in the area the reference did not have, numbers aside (a score may count), or None."""
-    known = {_words(text) for text in reference}
-    for text in now:
+def lines_in(lines, area: Box) -> list[str]:
+    """The text lines inside the area (their middle in it), as recognised."""
+    return [text for text, _ in placed_lines_in(lines, area)]
+
+
+# Letters text recognition swaps for each other, case folded: they differ by a small stroke or a
+# gap. Only letters: a line with a digit is never taken as a misreading.
+LOOK_ALIKE = ("il|!", "ft", "ce", "uv")
+MISREAD_FROM = 6  # characters: a shorter line ("OK", "Win", "Start") must be read exactly
+
+
+def _cjk(text: str) -> bool:
+    """Whether a line has a Han, Hiragana, Katakana or Hangul character: one of them is a word."""
+    return bool(re.search("[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf"
+                          "\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]", text))
+
+
+def _misread(now: str, known: str) -> bool:
+    """Whether the line ``now`` can be the reference line ``known`` misread: no digit and no CJK
+    character in either (digits are merged in the comparison, and a CJK character is a whole word),
+    ``known`` at least ``MISREAD_FROM`` characters, and the two, case folded and spaces joined, the
+    same but for one letter swapped for its look-alike (``LOOK_ALIKE``). Nothing added or taken away:
+    "Cancel?" for "Cancel" or "You lost" for "You lose" is not a misreading."""
+    if any(ch.isdigit() for ch in now + known) or _cjk(now + known):
+        return False
+    a, b = " ".join(now.split()).casefold(), " ".join(known.split()).casefold()
+    if len(b) < MISREAD_FROM or len(a) != len(b):
+        return False
+    swapped = [(x, y) for x, y in zip(a, b) if x != y]
+    return len(swapped) == 1 and any(swapped[0][0] in group and swapped[0][1] in group for group in LOOK_ALIKE)
+
+
+def same_place(a: Box, b: Box) -> bool:
+    """Whether two recognised lines' boxes are the same line read twice: their vertical middles within
+    half the taller line's height (a line above or below is a whole line height away), and their widths
+    overlapping by at least half the narrower one (a line beside it overlaps little or not at all).
+    Recognition's boxes move by a few px between pictures; both bounds allow that for lines of 8 px and
+    more, and text recognition reads nothing smaller."""
+    height = max(a[3] - a[1], b[3] - b[1])
+    if abs((a[1] + a[3]) - (b[1] + b[3])) / 2 > height / 2:
+        return False
+    overlap = min(a[2], b[2]) - max(a[0], b[0])
+    return overlap >= 0.5 * min(a[2] - a[0], b[2] - b[0])
+
+
+def new_text(reference: list[tuple[str, Box]], now: list[tuple[str, Box]]) -> str | None:
+    """A line in the area the reference did not have, numbers aside (a score may count), or None. Both
+    are (text, box) as ``placed_lines_in`` gives them.
+
+    Not new: a line with no letter or digit (``||``, ``-``, ``?``, ``✕``: grid lines and symbols,
+    wherever they are), and a reference line misread in its own place (``_misread`` and
+    ``same_place``). Any other line with a letter is new, so a message over the area still stops: it
+    is not one look-alike letter off a reference line of 6 or more characters without digits or CJK,
+    or it is not where that line was ("buy a lite" as a new button under "Buy a life"). A line the same
+    as a reference line, as compared (digits merged), is not new wherever it is, as before: an exact
+    copy of an old line showing elsewhere is not caught, nor a number changing in a line.
+    """
+    known = [(text, _words(text), box) for text, box in reference]
+    exact = {words for _, words, _ in known}
+    for text, box in now:
+        if not any(ch.isalnum() for ch in text):
+            continue
         words = _words(text)
-        if words.strip("# ") and words not in known:
-            return f"new text appeared in the area ({text[:40]!r})"
+        if not words.strip("# ") or words in exact:
+            continue
+        if any(_misread(text, line) and same_place(box, place) for line, _, place in known):
+            continue
+        return f"new text appeared in the area ({text[:40]!r})"
     return None

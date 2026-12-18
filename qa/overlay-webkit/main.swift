@@ -53,8 +53,9 @@ final class Loaded: NSObject, WKNavigationDelegate {
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
-// The panel is 420 CSS px wide; the page is tall enough that only the panel body's own max-height limits it.
-let size = NSRect(x: 0, y: 0, width: 420, height: 900)
+// The panel is 680 CSS px wide and the page a little wider, so every button is inside it (elementFromPoint finds
+// it); the page is tall enough that only the panel body's own max-height limits it.
+let size = NSRect(x: 0, y: 0, width: 720, height: 900)
 let config = WKWebViewConfiguration()
 config.setURLSchemeHandler(PageScheme(dir: pageDir), forURLScheme: "qa")
 let web = WKWebView(frame: size, configuration: config)
@@ -103,8 +104,11 @@ var failures = 0
     let state = await json("return qa.state()")
     let rects = await json("return qa.rects()")
     let counts = await json("return window.qaCounts")
+    let hint = await json("return qa.hint()")
     let hasAllow = buttons.contains("\"label\":\"Allow\"")
-    let ok = expectAllow.map { hasAllow == $0 }
+    // The scroll hint is never shown together with Allow.
+    let hintWithAllow = hasAllow && hint.contains("\"shown\":true")
+    let ok = expectAllow.map { hasAllow == $0 && !hintWithAllow }
     if ok == false { failures += 1 }
     let shot = await snapshot(step)
     let verdict = ok.map { $0 ? "PASS" : "FAIL" } ?? "INFO"
@@ -114,6 +118,7 @@ var failures = 0
     print("    state=\(state)")
     print("    rects=\(rects)")
     print("    counts=\(counts)")
+    print("    hint=\(hint)")
     print("    snapshot=\(shot)")
 }
 
@@ -139,8 +144,10 @@ var failures = 0
         let now = (await js("return qa.scroller().scrollTop;") as? Double) ?? 0
         if abs(now - target) < 1 { break }
         let next = now < target ? min(target, now + 40) : max(target, now - 40)
-        _ = await js("qa.scroller().scrollTop = \(next); return 0;")
+        let moved = (await js("const b = qa.scroller(); b.scrollTop = \(next); return b.scrollTop;") as? Double) ?? now
         await settle(120)
+        // The end can move up meanwhile (the scroll hint goes once Allow comes): stop where it cannot go further.
+        if abs(moved - now) < 1 { break }
     }
     await settle()
 }
@@ -166,6 +173,41 @@ return c.toDataURL('image/png');
     qa.stamp('confirm \(id) sent');
     return qa.line({ type: 'confirm', task, id: '\(id)', question: \(question), allow: 'Allow', preview, screen_text, target: 'the lit cell in row 3' });
     """)
+}
+
+/// Presses "Show the rest" until the hint goes (20 at most), checking each press scrolls the `way` asked ("up" or
+/// "down"); then judges that Allow came and that no rectangle Show the rest had overlaps Allow's, nor is Allow drawn
+/// at the centre of the last one.
+@MainActor func pressShowTheRest(_ step: String, way: String) async {
+    var restRects: [String] = []
+    var presses = 0
+    var wrongWay = 0
+    while presses < 20 {
+        let before = await json("return qa.hint()")
+        if !before.contains("\"shown\":true") { break }
+        let top0 = (await js("return qa.scroller().scrollTop;") as? Double) ?? 0
+        let pressed = (await js("return qa.showRest();") as? Bool) ?? false
+        if !pressed { print("    Show the rest cannot be pressed: \(before)"); break }
+        restRects.append(before)
+        presses += 1
+        await settle()
+        let top1 = (await js("return qa.scroller().scrollTop;") as? Double) ?? 0
+        if (way == "up" && top1 >= top0) || (way == "down" && top1 <= top0) { wrongWay += 1 }
+        print("    press \(presses): scrollTop \(top0) -> \(top1) state=\(await json("return qa.state()"))")
+    }
+    let verdict = await json("""
+    const h = qa.hint(); const rests = \(restRects.isEmpty ? "[]" : "[" + restRects.joined(separator: ",") + "]").map(r => r.rest).filter(r => r);
+    if (h.shown || h.allow === null || rests.length === 0) return { ok: false, why: 'hint still shown, no Allow, or never pressed', h, rests };
+    const a = h.allow;
+    const overlaps = rests.filter(r => r.left < a.right && a.left < r.right && r.top < a.bottom && a.top < r.bottom);
+    const last = rests[rests.length - 1];
+    const under = qa.at((last.left + last.right) / 2, (last.top + last.bottom) / 2);
+    return { ok: overlaps.length === 0 && !String(under).includes('Allow'), allow: a, lastRest: last, under, overlaps: overlaps.length };
+    """)
+    let apart = verdict.contains("\"ok\":true")
+    if !apart || wrongWay > 0 { failures += 1 }
+    await check(step, expectAllow: true, note: "(\(presses) presses, \(wrongWay) not \(way); Show the rest apart from Allow: \(apart ? "yes" : "NO"))")
+    print("    \(verdict)")
 }
 
 @MainActor func run() async {
@@ -212,7 +254,7 @@ return c.toDataURL('image/png');
     // Picture wholly above the button bar, screen text still under it.
     _ = await js("""
     const b = qa.scroller(); const r = qa.rects();
-    b.scrollTop += Math.max(0, r.picture.bottom - r.buttons.top + 4); return 0;
+    b.scrollTop += Math.max(0, r.picture.bottom - r.foot.top + 4); return 0;
     """)
     await settle()
     await check("2b-tall-picture-in-view-text-under-bar", expectAllow: false)
@@ -263,6 +305,34 @@ return c.toDataURL('image/png');
     print("    right after expand, same JS turn: \(reopened)")
     await settle(800)
     await fitsCheck("3g-fits-expanded-after-load")
+
+    // 4. Taller than the panel, answered with "Show the rest" only: the hint says to scroll while Allow is withheld,
+    // each press scrolls a page, and once Allow comes, where Show the rest was is not Allow.
+    _ = await js("qa.handle({ type: 'answer', allow: false }); return 0;")
+    await settle(200)
+    _ = await js("document.documentElement.style.setProperty('--body-max', '300px'); return 0;")
+    await ask(id: "c5", question: "'Allow clicks inside the outlined area of Ledger?\\nAt most 1 click, for 60 s.'", lines: 8)
+    await settle(800)
+    let hint0 = await json("return qa.hint()")
+    let hintOk = hint0.contains("\"shown\":true") && hint0.contains("Scroll down to see the whole question")
+    if !hintOk { failures += 1 }
+    await check("4a-tall-hint-shown", expectAllow: false, note: "(hint \(hintOk ? "shown" : "MISSING"))")
+    print("    hint=\(hint0)")
+    await pressShowTheRest("4b-show-the-rest-to-the-end", way: "down")
+
+    // 5. Jump straight to the bottom past the picture and the question's end: the hint says to scroll up, and
+    // "Show the rest" scrolls up to them, until Allow comes.
+    _ = await js("qa.handle({ type: 'answer', allow: false }); return 0;")
+    await settle(200)
+    _ = await js("document.documentElement.style.setProperty('--body-max', '160px'); return 0;")
+    await ask(id: "c6", question: "'Allow clicks inside the outlined area of Ledger?\\nAt most 1 click, for 60 s.\\nOnly inside the outline.\\nNothing outside it.\\nIt stops after one click.'", lines: 8)
+    await settle(800)
+    await scroll("'max'")
+    let hint5 = await json("return qa.hint()")
+    let upOk = hint5.contains("\"shown\":true") && hint5.contains("Scroll up to see the whole question") && hint5.contains("\"restDisabled\":false")
+    if !upOk { failures += 1 }
+    await check("5a-jumped-to-bottom-hint-says-up", expectAllow: false, note: "(hint says up, button enabled: \(upOk ? "yes" : "NO"))")
+    await pressShowTheRest("5b-show-the-rest-scrolls-up", way: "up")
 
     print("timing log:")
     for line in (await js("return qa.log") as? [String]) ?? [] { print("    \(line)") }

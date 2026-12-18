@@ -1,0 +1,84 @@
+# Distributions the bundle scripts uninstall from the bundled runtime after installing computer-use, one name per
+# line, the same list on every system. They come with openjiuwen's requirements and serve parts of openJiuwen and of
+# its requirements that neither agent calls: both agents' turns run, against each model client, without
+# them. A name not installed on a system is skipped. left-out-unless-mlx.txt holds the names of the same kind that
+# the local model's MLX backend needs. check_left_out.py fails the build if one is still installed, if a name is on
+# both lists, or if the list names a requirement of computer-use or of mlx-vlm, or a package the app imports only
+# at call time.
+
+# Plotting: matplotlib and what only it requires.
+matplotlib
+contourpy
+cycler
+fonttools
+kiwisolver
+pyparsing
+
+# FastMCP, openJiuwen's MCP framework, with its server, auth, CLI and key-value stores. The bridge's MCP server
+# uses the mcp package. keyring's secret backends are jeepney and secretstorage on Linux, pywin32-ctypes on Windows.
+fastmcp
+fastmcp_slim
+authlib
+joserfc
+cyclopts
+rich_rst
+griffelib
+openapi_pydantic
+py_key_value_aio
+beartype
+aiofile
+caio
+keyring
+jaraco.classes
+jaraco_context
+jaraco_functools
+more_itertools
+pywin32_ctypes
+jeepney
+secretstorage
+uncalled_for
+jsonref
+exceptiongroup
+platformdirs
+pyperclip
+watchfiles
+email_validator
+dnspython
+
+# mcp's HTTP auth. The app runs MCP over stdin and stdout.
+pyjwt
+
+# OpenTelemetry's automatic instrumentation of web clients and servers. Tracing itself stays installed.
+opentelemetry_instrumentation
+opentelemetry_instrumentation_aiohttp_client
+opentelemetry_instrumentation_asgi
+opentelemetry_instrumentation_fastapi
+opentelemetry_instrumentation_httpx
+opentelemetry_instrumentation_requests
+opentelemetry_util_http
+asgiref
+wrapt
+
+# Office, PDF and HTML readers for openJiuwen's personal-context fetcher, and Mermaid for drawing its graphs.
+python_pptx
+xlsxwriter
+xlrd
+pyxlsb
+docx2txt
+pypdfium2
+markdownify
+mermaid_py
+
+# Other openJiuwen features: program optimisation, GitCode pull requests, the IntelliRouter model client, a loguru
+# logger, ontology extraction, agent teams' database; openjiuwen never imports cacheout.
+agentdescent
+cacheout
+gitcode_api
+intelli_router
+loguru
+win32_setctime
+pyoxigraph
+sqlmodel
+
+# Build tools.
+setuptools

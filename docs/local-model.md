@@ -27,8 +27,11 @@ on an Apple silicon Mac: `local-mlx` about 780 MB (69 packages: mlx and mlx-meta
 transformers, datasets, scipy and what they need); `local-torch` about 770 MB with the macOS build of
 torch. A CUDA build of torch on Linux or Windows is several GB more (not measured here).
 
-The installers (`scripts/build-*.sh`, `build-exe.ps1`) bundle neither backend nor the model's
-files, so an installed app does not offer `locate` until both are added to its environment.
+**The macOS app for Apple silicon** (`scripts/build-dmg.sh`, the DMG on the Releases page) includes the MLX
+backend in its runtime, and the screen stream helper that `watch_and_click`'s area mode reads frames from
+(below). It does not include the model's files: download them as in step 2, and the installed app finds
+them in the same place. The other installers (`--universal`, `build-linux.sh`, `build-exe.ps1`) bundle no
+backend, so they do not offer `locate` until one is added to their environment.
 
 Install `torchvision` from the same place as `torch`: the model's processor needs it, and a
 `torchvision` from elsewhere can replace your `torch` with another build. PyTorch needs
@@ -42,14 +45,20 @@ Another version makes the backend unavailable, with that reason.
 hf download microsoft/GUI-Actor-2B-Qwen2-VL "model.safetensors" "config.json" "generation_config.json" "preprocessor_config.json" "chat_template.json" "tokenizer.json" "tokenizer_config.json" "vocab.json" "merges.txt" "added_tokens.json" "special_tokens_map.json" --revision 8f87b366d004425a9823502553e2097c71116ece
 ```
 
-`hf` comes with `huggingface_hub` (older versions call it `huggingface-cli download`). Name the files as above, not after `--include`: with `--include`, `hf` 2.x
+`hf` comes with `huggingface_hub` (older versions call it `huggingface-cli download`); without it,
+`uvx --from huggingface_hub hf download …` runs it once without installing anything. Name the files as above, not after `--include`: with `--include`, `hf` 2.x
 takes the first name as the pattern and the rest as files, and skips `model.safetensors`. The files go
 to the Hugging Face cache (`~/.cache/huggingface/hub`, or `HF_HUB_CACHE` / `HF_HOME`), where the
 bridge looks for them. Both backends use these same files.
 
 Without them, `locate` is not offered, and the bridge's log says so when the agent starts:
-"locate is not offered: the model's files are not on this machine (missing …)". The command above
-is what fetches them; nothing else changes.
+"locate is not offered: the model's files are not on this machine (missing …); download them (about
+4.5 GB) as docs/local-model.md says: …", with a link to this step. The command above is what fetches
+them; nothing else changes.
+
+| What | Where | Size |
+| --- | --- | --- |
+| The 11 files above, revision `8f87b366` | `~/.cache/huggingface/hub/models--microsoft--GUI-Actor-2B-Qwen2-VL/snapshots/8f87b366…/` (what `hf download` makes), or any folder named by `OPENSKYDIVE_LOCATE_WEIGHTS` | about 4.5 GB, almost all `model.safetensors` |
 
 ### Licences
 
@@ -63,11 +72,10 @@ is what fetches them; nothing else changes.
   (https://github.com/microsoft/GUI-Actor), Copyright (c) 2025 Microsoft, MIT License. Each file
   says so, and `scripts/adapted-code.json` lists them, so every installer's
   `THIRD_PARTY_LICENSES.txt` carries the notice and the MIT text.
-- **The backends' packages** (mlx-vlm, torch, transformers and the rest) are installed by you
-  and keep their own licences; they are not in the installers, so not in
-  `THIRD_PARTY_LICENSES.txt`. Should an installer ever bundle them, the licence collection
-  covers them as it is: run over both environments above, every package has a licence text or an
-  identifier with a standard text (with `tokenizers` through `scripts/license-overrides.json`).
+- **The backends' packages** (mlx-vlm, torch, transformers and the rest) keep their own licences.
+  The macOS app for Apple silicon bundles the MLX backend's packages, so its `THIRD_PARTY_LICENSES.txt`
+  lists them (the licence collection covered them with no new override). The other installers do not
+  bundle a backend; one you install yourself is not in their `THIRD_PARTY_LICENSES.txt`.
 
 ## 3. What the bridge checks
 
@@ -229,7 +237,10 @@ the window and the point from the click's own code:
 
 - **Asked every time it starts**, even with confirmations off. Nothing is read for a click Private mode
   would refuse. The area mode's question is never asked without its picture, and the overlay offers
-  Allow only once it has shown the whole picture; remote clients get the question without the picture
+  Allow only once it has shown the whole picture (when the question is taller than the panel, the panel
+  says which way to scroll and offers "Show the rest", which only scrolls, up or down, towards the part
+  not yet seen; earlier requests above it fold to two
+  lines meanwhile); remote clients get the question without the picture
   or the window's text. The control mode's question does quote the text recognised under the point and
   your target as the model was given it (each cut to 80 characters), and remote clients get that
   question as it is (keys scrubbed, as in everything the bridge sends).
@@ -269,7 +280,15 @@ the window and the point from the click's own code:
 - **Area mode:** each click's block must look like the first one (colour, size, no text), so something
   else in the area that looks the same may be clicked. It stops when the window around the area changes,
   something large comes over the area, or new words show in it; a small pop-up inside the area may not be
-  noticed.
+  noticed. A line of symbols only (`?`, `✕`, `⚠`, `||`), with no letter or digit, no longer stops it,
+  wherever it shows. A line that was there when you agreed, read in its own place with one letter swapped
+  for a look-alike (`l`/`i`/`I`/`!`/`|`, `f`/`t`, `c`/`e`, `u`/`v`; "buy a lite" for "Buy a life"), does not
+  stop it either, if the line has 6 or more characters and no digit or CJK character; "Buy a lift",
+  "Cancel?" or "请关闭电源" still stops it. A real one-letter change between look-alikes in place ("file" to
+  "tile", "fill" to "till") is taken for a misreading and does not stop it. Punctuation that recognition
+  reads on and off ("Buy a life." for "Buy a life") stops it, on the safe side. As before, numbers in a line are not compared ("Score 12" to
+  "Score 13", but also "1 item" to "99 item"), and a line that was there, shown again elsewhere in the
+  area, does not stop it.
 - **Control mode, your input:** only the desktop's idle time is read, so input right next to one of its
   own clicks is hidden by it. The desktop check allows at most 2 clicks after the first key; a short key
   tap that falls on one of its clicks can go unnoticed.
@@ -320,6 +339,49 @@ the window and the point from the click's own code:
 | macOS | On | On |
 | Windows | On where the idle time can be read; not yet checked on a Windows machine | Offered where the app in front and the pointer can be read; not yet checked on a Windows machine |
 | Linux | Off: no text recognition | Off |
+
+### The screen stream (macOS)
+
+The screen stream is a small native macOS program (ScreenCaptureKit, in `bridge/native/screen-stream`). While
+the area mode runs it keeps capturing the agreed window and puts the newest frame in shared memory, where the
+local model takes it for each look. The same frames go to the checks made on every picture (the window moved
+or changed size, something came over the area), and it publishes the app in front every 10 ms. It writes no
+file and records no video. It needs macOS's Screen Recording permission only because macOS puts reading the
+screen's pixels under that permission.
+
+Why it is needed: the area mode clicks only on a picture at most 0.6 s old (`watch_area.MAX_AGE`). Without the
+screen stream each look asks the driver for a picture, which takes 0.2–0.6 s, so pictures come too late to
+click on and the area mode stops with "the pictures were too old to click on, several in a row" (`too_slow`).
+None of the checks is relaxed with or without it.
+
+It is macOS only. **The macOS app** (`scripts/build-dmg.sh`, the DMG) has it inside
+(`openSkydive.app/Contents/Helpers/OpenSkydiveScreenStream.app`). The first time the area mode needs it, the bridge
+copies it to `~/Library/Application Support/openSkydive/` and runs that copy: inside the app, macOS counts it as
+part of openSkydive for Screen Recording, and the app's own signature changes with every update. The copy is
+checked (its signature and its identifier) before it runs, and replaced when an update brings a different one,
+never while it is streaming. **A checkout** builds it from source, once:
+
+```sh
+scripts/build-screen-stream.sh     # needs the Command Line Tools (xcode-select --install)
+```
+
+This writes `build/native/OpenSkydiveScreenStream.app` (`OPENSKYDIVE_SCREEN_STREAM` points the bridge at a
+build elsewhere). Either way, switch it on in System Settings → Privacy & Security → Screen & System Audio
+Recording, where it shows as `OpenSkydiveScreenStream` (macOS adds it to that list the first time it starts
+without the permission). It is signed with a fixed identifier, so the permission survives rebuilds and app
+updates.
+
+What macOS keeps with the permission is the requirement the helper was signed with when it was granted. For an
+ad-hoc build (no `APPLE_SIGNING_IDENTITY`, today's DMG) that is only the identifier
+`dev.thinkflowlab.openskydive.capture`: any program you run that is ad-hoc signed with that identifier gets the
+same Screen Recording permission. A build signed with a Developer ID also names the signing team, so only that
+team's builds match. The ad-hoc gap is accepted for now; signing the app with a Developer ID will close
+it. Going from an ad-hoc build to a Developer ID one should keep the permission (the kept
+requirement names only the identifier); going back asks again. Neither move has been tried yet.
+
+Without it the bridge's log says "the screen stream helper is not built … run scripts/build-screen-stream.sh",
+and the area mode uses the driver for every look as above; the same happens if it cannot start (no
+permission). The control mode does not use it. Windows and Linux have no screen stream yet.
 
 ## Memory
 

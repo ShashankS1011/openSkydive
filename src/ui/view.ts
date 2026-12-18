@@ -223,6 +223,12 @@ export const OPEN_TO_REVIEW = "Open the panel to review";
 const BRIDGE_LABEL = "openSkydive";
 const SCREEN_TEXT_LABEL = "Text in the area, as read from your window";
 const TARGET_LABEL = "The assistant describes it as";
+/** The scroll hint, naming the question's own allow button. */
+export const scrollHint = (allow: string, way: "up" | "down" | ""): string =>
+  `Scroll${way === "" ? "" : ` ${way}`} to see the whole question; ${allow} appears once you have.`;
+export const SHOW_REST = "Show the rest";
+/** How much of the last visible page "Show the rest" keeps in view, so the reader does not lose their place. */
+const PAGE_OVERLAP = 24;
 
 /** The picture an open question may carry; nothing else ever becomes its `src`. */
 function confirmPreview(state: OverlayState): string {
@@ -292,12 +298,15 @@ class SeenParts {
   private wanted: [AskPart, HTMLElement][] = [];
   private readonly edges = new Map<AskPart, { top: boolean; bottom: boolean }>();
   private waiting = false;
+  /** The question whose parts were last looked for on a page that could be seen and was laid out. */
+  private looked = "";
 
   constructor(
     private readonly scroller: HTMLElement,
     private readonly cover: HTMLElement,
     private readonly seeing: Seeing,
     private readonly report: (id: string, part: AskPart) => void,
+    private readonly checked: () => void,
   ) {
     scroller.addEventListener("scroll", () => this.check(), { passive: true });
     if (typeof ResizeObserver === "function") new ResizeObserver(() => this.check()).observe(scroller);
@@ -306,7 +315,10 @@ class SeenParts {
 
   /** Watches these parts of the question `id`, those not seen yet; for another question, from the start. */
   watch(id: string, parts: [AskPart, HTMLElement][]): void {
-    if (id !== this.id) this.edges.clear();
+    if (id !== this.id) {
+      this.edges.clear();
+      this.looked = "";
+    }
     this.id = id;
     this.wanted = parts;
     if (id === "" || parts.length === 0 || this.waiting) return;
@@ -322,15 +334,63 @@ class SeenParts {
     this.watch("", []);
   }
 
+  /** True once the parts of the question `id` have been looked for at least once, on a page that could be seen. */
+  hasLooked(id: string): boolean {
+    return id !== "" && this.looked === id;
+  }
+
+  /**
+   * The visible band: the scroll area above the footer pinned over its bottom. A footer that covers the whole area
+   * leaves no band (null), as does an area with no height.
+   */
+  private band(): { top: number; bottom: number } | null {
+    const area = this.seeing.edges(this.scroller);
+    const cover = this.seeing.edges(this.cover);
+    const covers = cover.bottom > cover.top && cover.bottom > area.top;
+    const bottom = covers ? Math.min(area.bottom, Math.max(area.top, cover.top)) : area.bottom;
+    return bottom - area.top > 0 ? { top: area.top, bottom } : null;
+  }
+
+  /**
+   * How far to scroll, up (negative) or down, to bring the first part not yet seen, in the page's order, towards
+   * view: at most one band's height less `overlap`, and within `room` (how far the area can scroll each way).
+   * 0 when every part was seen or none can be brought nearer. It only measures: seeing is still `check`'s alone.
+   */
+  towardUnseen(room: { up: number; down: number }, overlap: number): number {
+    const band = this.band();
+    if (band === null) return 0;
+    const page = Math.max(band.bottom - band.top - overlap, overlap);
+    const margin = Math.min(8, (band.bottom - band.top) / 4);
+    const parts = this.wanted
+      .map(([part, node]) => ({ seen: this.edges.get(part) ?? { top: false, bottom: false }, box: this.seeing.edges(node) }))
+      .filter(({ seen, box }) => !(seen.top && seen.bottom) && box.bottom - box.top > 0)
+      .sort((a, b) => a.box.top - b.box.top);
+    for (const { seen, box } of parts) {
+      const missing = [!seen.top ? box.top : null, !seen.bottom ? box.bottom : null].filter((y): y is number => y !== null);
+      let delta = 0;
+      if (missing.some((y) => y > band.bottom)) {
+        // Below: bring its bottom edge in, but not its top edge out if that is not seen yet.
+        delta = box.bottom - band.bottom + margin;
+        if (!seen.top) delta = Math.min(delta, box.top - band.top - margin);
+      } else if (missing.some((y) => y < band.top)) {
+        // Above: bring its top edge in, but not its bottom edge out if that is not seen yet.
+        delta = box.top - band.top - margin;
+        if (!seen.bottom) delta = Math.max(delta, box.bottom - band.bottom + margin);
+      }
+      const moved = Math.max(-Math.min(page, room.up), Math.min(delta, page, room.down));
+      if (Math.abs(moved) >= 1) return moved;
+    }
+    return 0;
+  }
+
   private check(): void {
     if (this.id === "" || this.wanted.length === 0) return;
     // Nothing on a page that cannot be seen has been looked at, however it is laid out.
     if (this.seeing.hidden?.() === true) return;
-    const area = this.seeing.edges(this.scroller);
-    const cover = this.seeing.edges(this.cover);
-    const bottom = cover.bottom > cover.top && cover.top > area.top ? Math.min(area.bottom, cover.top) : area.bottom;
-    if (bottom - area.top <= 0) return;
-    const inside = (y: number): boolean => y >= area.top - 1 && y <= bottom + 1;
+    const band = this.band();
+    if (band === null) return;
+    this.looked = this.id;
+    const inside = (y: number): boolean => y >= band.top - 1 && y <= band.bottom + 1;
     for (const [part, node] of this.wanted) {
       const { top, bottom: end } = this.seeing.edges(node);
       if (end - top <= 0) continue;
@@ -340,6 +400,7 @@ class SeenParts {
       this.edges.set(part, seen);
       if (seen.top && seen.bottom) this.report(this.id, part);
     }
+    this.checked();
   }
 }
 
@@ -523,7 +584,19 @@ class Panel {
   private readonly screenText: AskBlock;
   private readonly target: AskBlock;
   private readonly askButtons: ButtonRow;
+  /** The question's footer, pinned at the bottom of the panel body: the scroll hint over the answer buttons. */
+  private readonly askFoot: HTMLElement;
+  private readonly scrollHint: HTMLElement;
+  private readonly scrollHintText: HTMLElement;
+  private readonly showRest: HTMLButtonElement;
+  private readonly body: HTMLElement;
   private readonly seenParts: SeenParts;
+  /** The requests in the history the person unfolded while this question is open. */
+  private readonly unfolded = new Set<number>();
+  /** Each history row's "Show all", in the page only while its request is cut off or unfolded. */
+  private readonly more: HTMLButtonElement[] = [];
+  private unfoldedFor = "";
+  private last: OverlayState | null = null;
   private readonly result: HTMLElement;
   private readonly answer: HTMLElement;
   private readonly detail: HTMLElement;
@@ -535,7 +608,7 @@ class Panel {
   constructor(
     emit: Emit,
     private readonly voice: boolean,
-    seeing: Seeing,
+    private readonly seeing: Seeing,
   ) {
     this.dot = el("span", { class: "dot" });
     this.status = el("span", { class: "status", "data-part": "status" });
@@ -591,12 +664,22 @@ class Panel {
     this.screenText = new AskBlock("screen-text", SCREEN_TEXT_LABEL, el("ul", { class: "screen-lines" }));
     this.target = new AskBlock("target", TARGET_LABEL, el("p", { class: "target-text" }));
     this.askButtons = new ButtonRow(emit, "actions");
+    // "Show the rest" only scrolls: it sits in the hint's own line, above the answer buttons and at the opposite
+    // end from where Allow appears, and the line goes when Allow comes, so pressing it again never lands on Allow.
+    this.showRest = el("button", { type: "button", class: "btn show-rest", "data-part": "show-rest" }, [SHOW_REST]);
+    this.showRest.addEventListener("click", () => this.showUnseen());
+    this.scrollHintText = el("span", { class: "scroll-hint-text" });
+    this.scrollHint = el("div", { class: "scroll-hint", "data-part": "scroll-hint", role: "status" }, [
+      this.scrollHintText,
+      this.showRest,
+    ]);
+    this.askFoot = el("div", { class: "ask-foot", "data-part": "ask-foot" }, [this.askButtons.node]);
     this.ask = el("div", { class: "ask", "data-part": "ask" }, [
       this.questionBlock.node,
       this.pictureMissing,
       this.screenText.node,
       this.target.node,
-      this.askButtons.node,
+      this.askFoot,
     ]);
     this.askPreview = new Preview(this.ask, () => this.pictureMissing, (id, shown) => emit({ type: "picture", id, shown }));
     this.answer = el("p", { class: "answer", "data-part": "answer" });
@@ -610,7 +693,15 @@ class Panel {
       this.result,
     ]);
     const body = el("div", { class: "panel-body", "data-part": "panel-body" }, [this.turns, this.now]);
-    this.seenParts = new SeenParts(body, this.askButtons.node, seeing, (id, part) => emit({ type: "seen", id, part }));
+    this.body = body;
+    this.seenParts = new SeenParts(
+      body,
+      this.askFoot,
+      seeing,
+      (id, part) => emit({ type: "seen", id, part }),
+      () => this.updateScrollHint(),
+    );
+    body.addEventListener("scroll", () => this.updateScrollHint(), { passive: true });
 
     this.node = el("div", { class: "glass panel", "data-part": "panel" }, [
       head,
@@ -624,6 +715,7 @@ class Panel {
     setAttr(this.dot, "data-tone", TONES[state.phase]);
     setText(this.status, STATUS[state.phase]);
     for (const [button, key] of this.hinted) setHint(button, labels[key]);
+    this.last = state;
     this.updateInput(state);
     this.updateTurns(state);
     this.updateNow(state, labels);
@@ -659,13 +751,66 @@ class Panel {
 
   private updateTurns(state: OverlayState): void {
     setShown(this.turns, state.turns.length > 0);
-    if (state.turns.length === this.shownTurns) return;
-    this.shownTurns = state.turns.length;
-    this.turns.replaceChildren(
-      ...state.turns.map((turn) =>
-        el("li", {}, [el("span", { class: "turn-request" }, [turn.request]), el("span", { class: "turn-summary" }, [turn.summary])]),
-      ),
-    );
+    if (state.turns.length !== this.shownTurns) {
+      this.shownTurns = state.turns.length;
+      this.turns.replaceChildren(
+        ...state.turns.map((turn, i) => {
+          const more = el("button", { type: "button", class: "turn-more", "data-part": "turn-more", "aria-expanded": "false" }, [
+            "Show all",
+          ]);
+          more.addEventListener("click", () => {
+            if (this.unfolded.has(i)) this.unfolded.delete(i);
+            else this.unfolded.add(i);
+            if (this.last !== null) this.foldTurns(this.last);
+          });
+          this.more[i] = more;
+          return el("li", {}, [
+            el("span", { class: "turn-request", "data-part": "turn-request" }, [turn.request]),
+            el("span", { class: "turn-summary" }, [turn.summary]),
+          ]);
+        }),
+      );
+      this.more.length = state.turns.length;
+    }
+    this.foldTurns(state);
+  }
+
+  /**
+   * While a question is open, each request in the history is folded to two lines, so the question below stays near
+   * the top; a "Show all" under a request that does not fit unfolds it. The question itself is never folded.
+   */
+  private foldTurns(state: OverlayState): void {
+    const asking = state.phase === "confirm" && state.confirm !== null;
+    const id = asking ? (state.confirm?.id ?? "") : "";
+    if (id !== this.unfoldedFor) {
+      this.unfolded.clear();
+      this.unfoldedFor = id;
+    }
+    let measure = false;
+    [...this.turns.children].forEach((row, i) => {
+      const request = row.querySelector<HTMLElement>(".turn-request");
+      const more = this.more[i];
+      if (request === null || more === undefined) return;
+      const open = this.unfolded.has(i);
+      const folded = asking && !open;
+      if (folded && request.getAttribute("data-folded") === null) measure = true;
+      setAttr(request, "data-folded", folded ? "true" : null);
+      setAttr(more, "aria-expanded", String(open));
+      setText(more, open ? "Show less" : "Show all");
+      // In the page only while it has something to unfold, so the row reads as it did when there is nothing to fold.
+      if (asking && (open || request.getAttribute("data-overflows") === "true")) {
+        if (more.parentNode !== row) request.after(more);
+      } else if (more.parentNode !== null) more.remove();
+    });
+    if (measure) this.seeing.later(() => this.measureFolds());
+  }
+
+  /** Marks which folded requests are cut off, once laid out, so only those offer "Show all". */
+  private measureFolds(): void {
+    for (const request of this.turns.querySelectorAll<HTMLElement>(".turn-request[data-folded]")) {
+      setAttr(request, "data-overflows", request.scrollHeight > request.clientHeight + 1 ? "true" : null);
+    }
+    if (this.last !== null) this.foldTurns(this.last);
   }
 
   private updateNow(state: OverlayState, labels: KeyLabels): void {
@@ -720,6 +865,47 @@ class Panel {
     setText(this.question, text);
     this.updateConfirmParts(state);
     this.askButtons.update(buttons, labels);
+    this.updateScrollHint();
+  }
+
+  /**
+   * While Allow is withheld only because parts of a picture question have not been in view, says to scroll and
+   * offers "Show the rest"; never while Allow is offered, for a question without a picture, before the parts were
+   * first looked for, or on a page that cannot be seen.
+   */
+  private updateScrollHint(): void {
+    const state = this.last;
+    const confirm = state?.phase === "confirm" ? state.confirm : null;
+    const withheld =
+      state !== null &&
+      confirm !== null &&
+      confirm.picture === "shown" &&
+      this.askPreview.image !== null &&
+      !canAllow(state) &&
+      partsToSee(confirm).some((part) => !confirm.seen.includes(part));
+    const shown = withheld && this.seenParts.hasLooked(confirm.id) && this.seeing.hidden?.() !== true;
+    if (!shown) {
+      if (this.scrollHint.parentNode !== null) this.scrollHint.remove();
+      return;
+    }
+    const delta = this.towardUnseen();
+    setText(this.scrollHintText, scrollHint(confirm.allow || "Allow", delta < 0 ? "up" : delta > 0 ? "down" : ""));
+    if (this.scrollHint.parentNode !== this.askFoot) this.askFoot.insertBefore(this.scrollHint, this.askButtons.node);
+    // Disabled only when nothing can be scrolled towards a part not yet seen.
+    if (this.showRest.disabled !== (delta === 0)) this.showRest.disabled = delta === 0;
+  }
+
+  private towardUnseen(): number {
+    const { scrollTop, scrollHeight, clientHeight } = this.body;
+    return this.seenParts.towardUnseen({ up: scrollTop, down: Math.max(0, scrollHeight - clientHeight - scrollTop) }, PAGE_OVERLAP);
+  }
+
+  /**
+   * Scrolls the panel body towards the first part not yet seen, up or down, one visible page at most. What counts as
+   * seen is still only what the visibility check finds in view after the scroll.
+   */
+  private showUnseen(): void {
+    this.body.scrollTop += this.towardUnseen();
   }
 
   /** The parts only a question has: who asks, its picture, the text in the area and the assistant's words. */

@@ -26,6 +26,7 @@ REPO = "microsoft/GUI-Actor-2B-Qwen2-VL"
 REVISION = "8f87b366d004425a9823502553e2097c71116ece"
 WEIGHTS_FILE = "model.safetensors"
 WEIGHTS_SETTING = "OPENSKYDIVE_LOCATE_WEIGHTS"
+DOCS = "https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md#2-download-the-files-about-45-gb-at-the-pinned-revision"
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,8 @@ def present(folder: Path, manifest: Mapping[str, Pinned] = MANIFEST) -> str | No
     """Why the files are not all there with their pinned sizes, or None. Cheap: no hashing."""
     missing = [name for name in manifest if not (folder / name).is_file()]
     if missing:
-        return f"the model's files are not on this machine (missing {', '.join(missing)} in {folder})"
+        return (f"the model's files are not on this machine (missing {', '.join(missing)} in {folder}); "
+                f"download them (about 4.5 GB) as docs/local-model.md says: {DOCS}")
     wrong = [name for name, pinned in manifest.items() if (folder / name).stat().st_size != pinned.size]
     if wrong:
         return f"{', '.join(wrong)} in {folder} are not the pinned revision {REVISION[:8]} of {REPO}"

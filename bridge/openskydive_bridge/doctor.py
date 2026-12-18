@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+import pkgutil
 from dataclasses import asdict, dataclass
 from types import ModuleType
 from typing import Callable, Mapping
@@ -14,12 +15,29 @@ from urllib.request import Request, urlopen
 
 from openskydive_bridge.failure import reason_for
 from openskydive_bridge.model_config import ANTHROPIC_CLIENT, CUSTOM_BASE_VARIABLE, ConfigError, MissingKey, ModelSettings, from_env
+from openskydive_bridge.real_agent import OPENJIUWEN_LOGS
 from openskydive_bridge.redact import Redactor, scrub_tree
 
 Importer = Callable[[str], ModuleType]
 Sender = Callable[[Request, float], bytes]
 
-RUNTIME_MODULES = ("computer_use_agent", "computer_use_native_tools.native", "openskydive_bridge.mcp_server")
+# Loaded first and configured as real_agent.send_openjiuwen_logs_to_root does: otherwise the modules below
+# make openJiuwen write ./logs files.
+LOG_CONFIG = "openjiuwen.core.common.logging.log_config"
+# The code the app runs, walked module by module: a package such as computer_use_agent resolves what it exports
+# only when asked, so importing it alone proves nothing. Of computer_use_native_tools the app loads only .native;
+# its other modules are build-time tools that import packages the runtime does not carry.
+WALKED = (
+    "openskydive_bridge", "computer_use_agent", "computer_use_mcp", "computer_use", "computer_use_native_tools.native",
+)
+# A package's __main__ is its program: importing computer_use_mcp.__main__ starts the MCP server on stdin.
+ENTRY_POINT = "__main__"
+# Packages that code on an agent turn's path imports only inside a function, so the walk never loads them:
+# - anthropic: openJiuwen's Anthropic client, which provider anthropic uses (model_config.ANTHROPIC_CLIENT).
+# - httpcore: httpx imports it when it builds a client, for every provider.
+# - trafilatura: openJiuwen's context engine imports it by name in a try when it compresses HTML; without it the
+#   compression is skipped and nothing fails.
+CALL_TIME_PACKAGES = ("anthropic", "httpcore", "trafilatura")
 PING_TIMEOUT = 20.0
 PING_MAX_TOKENS = 16
 
@@ -42,14 +60,61 @@ class Probe:
 
 
 def runtime_problem(load: Importer) -> str | None:
-    """Why this Python cannot run the agent, or None when it can."""
-    for name in RUNTIME_MODULES:
-        try:
-            load(name)
-        except ImportError as error:
-            return f"{name} does not load: {error}"
+    """Why this Python cannot run the agent, or None; sends openJiuwen's logs to the root logger first."""
+    try:
+        load(LOG_CONFIG).configure_log_config(OPENJIUWEN_LOGS)
+    # Without it the walk would make openJiuwen write ./logs files, so the walk does not run.
+    except Exception as error:
+        return _describe({LOG_CONFIG: _error_text(error)})
+    failures = import_failures(WALKED, load)
+    for package in CALL_TIME_PACKAGES:
+        _load(package, load, failures)
+    if failures:
+        return _describe(failures)
     reason = load("computer_use.paths").installed_backend_unavailable_reason()
     return f"The agent's native helper is not usable: {reason}" if reason else None
+
+
+def import_failures(packages: tuple[str, ...], load: Importer) -> dict[str, str]:
+    """Each module of these packages and their subpackages that does not import, with its error."""
+    failures: dict[str, str] = {}
+    for package in packages:
+        _walk(package, load, failures)
+    return failures
+
+
+def _walk(name: str, load: Importer, failures: dict[str, str]) -> None:
+    module = _load(name, load, failures)
+    # A plain module has no search locations; a package's modules are walked below it. A folder without
+    # __init__.py is not listed, so it is not walked.
+    folders = module.__spec__.submodule_search_locations if module is not None and module.__spec__ is not None else None
+    for found in pkgutil.iter_modules(folders or [], f"{name}."):
+        if found.name.rpartition(".")[2] != ENTRY_POINT:
+            _walk(found.name, load, failures)
+
+
+def _load(name: str, load: Importer, failures: dict[str, str]) -> ModuleType | None:
+    try:
+        return load(name)
+    # Any error stops the module from loading; it is reported, with its type, not raised.
+    except Exception as error:
+        failures[name] = _error_text(error)
+        return None
+
+
+def _error_text(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def _describe(failures: dict[str, str]) -> str:
+    # One line for the --doctor report, the cause first: modules that fail with the same error share it.
+    names_by_error: dict[str, list[str]] = {}
+    for name, error in failures.items():
+        names_by_error.setdefault(error, []).append(name)
+    return "; ".join(
+        f"{error} (in {names[0]})" if len(names) == 1 else f"{error} (in {len(names)} modules: {', '.join(names)})"
+        for error, names in names_by_error.items()
+    )
 
 
 # Provider anthropic goes through the Anthropic client (model_config.ANTHROPIC_CLIENT), whose address is the

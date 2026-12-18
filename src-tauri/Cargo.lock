@@ -2443,6 +2443,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "getrandom 0.4.4",
+ "gtk",
  "keyring",
  "libc",
  "objc2",
