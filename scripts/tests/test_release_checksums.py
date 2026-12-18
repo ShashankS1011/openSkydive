@@ -43,6 +43,8 @@ class ReleaseChecksums(unittest.TestCase):
         text = README.read_text()
         download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
         self.assertIn("Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256", download)
+        # Get-FileHash prints capitals, SHA256SUMS has small letters.
+        self.assertIn("comparison ignores case", download)
 
 
 if __name__ == "__main__":
