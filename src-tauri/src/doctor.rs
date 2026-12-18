@@ -247,7 +247,7 @@ fn runtime_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
 
 fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     if model.is_demo() {
-        return line(Status::Ok, "Model reply: not tried; Demo runs no model".into(), None);
+        return line("model_reply", Status::Ok, "Model reply: not tried; Demo runs no model".into(), None);
     }
     match probe.as_ref().map(|p| p.ping.as_ref()) {
         Err(_) => line(
