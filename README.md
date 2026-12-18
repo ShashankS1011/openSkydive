@@ -48,7 +48,8 @@ the installer and run `sha256sum -c --ignore-missing SHA256SUMS` (macOS:
 `shasum -a 256 -c --ignore-missing SHA256SUMS`). `--ignore-missing` skips the installers for the other systems,
 which you did not download. On Windows, run
 `Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256` in PowerShell and compare the hash it prints
-with the `openSkydive-Windows-setup.exe` line in `SHA256SUMS`.
+with the `openSkydive-Windows-setup.exe` line in `SHA256SUMS`. The comparison ignores case:
+`Get-FileHash` prints capital letters and `SHA256SUMS` has small letters.
 
 [All releases](https://github.com/ThinkFlowLab/openSkydive/releases) · [Run from source](#run-from-source) · [Build the installers yourself](docs/building.md)
 
