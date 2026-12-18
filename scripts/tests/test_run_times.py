@@ -1,5 +1,7 @@
 """Runs scripts/run-times.py on small fixture run logs (bridge/openskydive_bridge/run_log.py)."""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -95,7 +97,24 @@ class RunTimesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(path), result.stderr)
         rows = {line.split()[0]: line.split() for line in result.stdout.splitlines() if line.split()}
-        self.assertEqual(rows["20261217-120000-42-000003"][1], "-")
+        # The whole row: an unreadable log reached no phase, so every phase is "-",
+        # not 0.00, and none of its zeroes reaches a median.
+        self.assertEqual(rows["20261217-120000-42-000003"],
+                         ["20261217-120000-42-000003", "-", "-", "-", "-", "-", "-", "0", "0"])
+
+    def test_a_run_that_ends_before_its_first_model_call_has_no_model_or_driver_time(self) -> None:
+        write_log(self.folder, "20261217-130000-42-000004.jsonl", [
+            {"event": "task_received", "t_ms": 0.0, "query_len": 3},
+            {"event": "run_ended", "t_ms": 3000.0, "result": "driver_connect_failed"},
+        ])
+        result = self.run_script(str(self.folder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = {line.split()[0]: line.split() for line in result.stdout.splitlines() if line.split()}
+        self.assertEqual(rows["20261217-130000-42-000004"],
+                         ["20261217-130000-42-000004", "driver_connect_failed",
+                          "-", "-", "-", "-", "3.00", "0", "0"])
+        # Its missing model time does not pull the model median down from 3.50.
+        self.assertEqual(rows["median"][2], "3.50")
 
     def test_no_logs_is_an_error_that_says_where_it_looked(self) -> None:
         empty = self.folder / "empty"
