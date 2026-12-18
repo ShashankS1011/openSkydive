@@ -555,12 +555,15 @@ fn platform() -> &'static str {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewEntry {
     request: String,
     mode: String,
     outcome: String,
     summary: String,
     steps: u32,
+    #[serde(default)]
+    duration_ms: Option<u64>,
 }
 
 #[tauri::command]
@@ -576,6 +579,7 @@ fn record_history(core: tauri::State<'_, Core>, entry: NewEntry) {
         outcome: entry.outcome,
         summary: entry.summary,
         steps: entry.steps,
+        duration_ms: entry.duration_ms,
     };
     let _ = core.history.append(&entry);
 }
@@ -1151,6 +1155,12 @@ fn shortcut_fired(app: &AppHandle, action: &str) {
 fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match crate::mcp_mode::arguments(&command_line) {
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_asked(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config());
+        }
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_with_other_arguments(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config_usage_error());
+        }
         Some(Ok(arguments)) => {
             let resources = tauri::utils::platform::resource_dir(package, &tauri::Env::default());
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
@@ -1166,9 +1176,9 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
 /// Checks the setup and exits instead of starting the app when the command line starts with `--doctor`.
 fn check_setup_if_asked(context: &tauri::Context) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let ping = match crate::doctor::ping_asked(&command_line) {
+    let asked = match crate::doctor::options(&command_line) {
         None => return,
-        Some(Ok(ping)) => ping,
+        Some(Ok(asked)) => asked,
         Some(Err(message)) => {
             eprintln!("openSkydive --doctor: {message}");
             std::process::exit(2);
@@ -1180,7 +1190,7 @@ fn check_setup_if_asked(context: &tauri::Context) {
     let (config, _) = crate::dev_home::folders(home.as_deref(), platform.clone(), platform);
     let settings = FileStore::new(config.join("settings.json")).load();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
-    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, ping));
+    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, asked));
 }
 
 pub fn run() {

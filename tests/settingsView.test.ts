@@ -592,6 +592,16 @@ describe("history", () => {
     expect(row).toContain("Saved it");
   });
 
+  it("shows the step count and how long each task took, and old entries without a duration still list", async () => {
+    api.entries = [
+      { atMs: 2, request: "Export this report", mode: "act", outcome: "done", summary: "Saved it", steps: 4, durationMs: 12_000 },
+      { atMs: 1, request: "An older task", mode: "act", outcome: "done", summary: "Done", steps: 1 },
+    ];
+    await open("history");
+    const metas = [...root.querySelectorAll("[data-part=history] .meta")].map((node) => node.textContent);
+    expect(metas).toEqual(["4 steps · 12s", "1 step"]);
+  });
+
   it("clears the list", async () => {
     api.entries = [{ atMs: 1, request: "x", mode: "act", outcome: "done", summary: "", steps: 0 }];
     await open("history");

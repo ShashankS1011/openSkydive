@@ -30,12 +30,16 @@ describe("createShellSync", () => {
   it("records a finished task", () => {
     const shell = recorder();
     const sync = createShellSync(shell);
-    const running = after(initialState(), [{ type: "ui/open" }, { type: "ui/submit", task: "t1", text: "Export", at: 0 }]);
+    const running = after(initialState(), [
+      { type: "ui/open" },
+      { type: "ui/submit", task: "t1", text: "Export", at: 0 },
+      { type: "ui/tick", at: 5_000 },
+    ]);
     sync(running);
     sync(reduce(running, { type: "done", task: "t1", summary: "ok", steps: 0 }));
     expect(shell.calls).toContainEqual([
       "record_history",
-      { entry: { request: "Export", mode: "act", outcome: "done", summary: "ok", steps: 0 } },
+      { entry: { request: "Export", mode: "act", outcome: "done", summary: "ok", steps: 0, durationMs: 5_000 } },
     ]);
   });
 
