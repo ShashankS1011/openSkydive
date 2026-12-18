@@ -39,6 +39,7 @@ MIT License (its full text is at the top of this file); listed in scripts/adapte
 THIRD_PARTY_LICENSES.txt.
 """
 
+import dataclasses
 import math
 import threading
 from pathlib import Path
@@ -46,7 +47,7 @@ from pathlib import Path
 import numpy as np
 
 from .gui_actor import HEAD, SIDE, SYSTEM, TAIL, model_input, point_from_logits
-from .locate_model import Located
+from .locate_model import Located, Stopwatch
 from .locate_weights import WEIGHTS_FILE
 
 
@@ -86,7 +87,7 @@ class PointerHead:
 class GuiActorMLX:
     name = "gui-actor-2b-mlx"
 
-    def __init__(self, folder: Path, side: int = SIDE):
+    def __init__(self, folder: Path, side: int = SIDE, timing: bool = False):
         import mlx.core as mx
         from mlx_vlm import load
 
@@ -106,36 +107,44 @@ class GuiActorMLX:
         self.side = side
         self._prefix = None  # (the system prompt's token ids, its cached state)
         self._lock = threading.Lock()  # one pass at a time: a stopped call's pass may still be running
+        self._watch = Stopwatch(timing, mx.eval)  # OPENSKYDIVE_MODEL_TIMING: off unless measuring
 
     def locate(self, image, description: str) -> Located:
         with self._lock:
             return self._locate(image, description)
 
     def _locate(self, image, description: str) -> Located:
-        mx = self.mx
+        mx, watch = self.mx, self._watch
+        watch.start()
         shown = model_input(image, self.side)
         text = ("<|im_start|>system\n" + SYSTEM + "<|im_end|>\n<|im_start|>user\n"
                 "<|vision_start|><|image_pad|><|vision_end|>" + description + TAIL)
         encoded = self.processor(text=[text], images=[shown], return_tensors="np")
         ids = np.asarray(encoded["input_ids"][0])
         full = mx.array(encoded["input_ids"])
+        watch.lap("prep")  # the picture scaled, the prompt and pixels encoded
         features = self.model.get_input_embeddings(
             full, mx.array(encoded["pixel_values"]), image_grid_thw=mx.array(encoded["image_grid_thw"]),
             mask=mx.array(encoded["attention_mask"]))
         embeddings, positions = features.inputs_embeds, features.position_ids
+        watch.lap("vision", embeddings)
         language = self.model.language_model.model
         start, cache = self._system_prompt(ids, full, embeddings, positions)
         try:
             hidden = language(full[:, start:], inputs_embeds=embeddings[:, start:], cache=cache,
                               position_ids=positions[..., start:])
+            watch.lap("language", hidden)
             image_rows = mx.array(np.nonzero(ids == self.image_id)[0])
             pad_row = int(np.nonzero(ids == self.pad_id)[0][-1]) - start
             raw = np.asarray(self.head.logits(embeddings[0, image_rows], hidden[0, pad_row:pad_row + 1])[0])
+            watch.lap("head")
         finally:
             for layer in cache:
                 layer.trim(layer.offset - start)
         rows, columns = (np.asarray(encoded["image_grid_thw"][0])[1:] // 2).tolist()
-        return point_from_logits(raw, rows, columns, *image.size)
+        point = point_from_logits(raw, rows, columns, *image.size)
+        parts = watch.parts()
+        return point if parts is None else dataclasses.replace(point, parts=parts)
 
     def _system_prompt(self, ids, full, embeddings, positions):
         """The system prompt's state, computed once: where it ends, and the cache that holds it."""

@@ -384,3 +384,32 @@ async def test_a_check_that_does_not_answer_in_time_gives_the_bare_point_not_a_n
     assert found.point is not None and found.record["bound"] is False
     assert "osd_locate" not in found.text and "click(at=(120, 81))" in found.text
     assert "Not checked: the window could not be read again." in found.text
+
+
+def test_with_timing_the_record_gets_each_stage_and_the_wait_for_the_models_thread():
+    import time
+
+    from openskydive_bridge.locate import locate_with
+
+    class Timed:
+        def __init__(self, parts):
+            self.parts = parts
+
+        def locate(self, image, description):
+            parts = None if self.parts is None else {"entered": time.monotonic(), **self.parts}
+            return Located(3, 4, 0.9, parts=parts)
+
+    async def later(function, *args):
+        await asyncio.sleep(0.02)  # the thread pool taking its time
+        return function(*args)
+
+    record: dict = {}
+    point = asyncio.run(locate_with(Timed({"prep": 5.0, "vision": 90.0, "language": 180.0, "head": 20.0}), None,
+                                    "x", later, record))
+    assert (point.x, point.y) == (3, 4)
+    parts = record["model_parts"]
+    assert parts["queue"] >= 15 and {k: v for k, v in parts.items() if k != "queue"} == {
+        "prep": 5.0, "vision": 90.0, "language": 180.0, "head": 20.0}
+    untimed: dict = {}
+    asyncio.run(locate_with(Timed(None), None, "x", later, untimed))
+    assert "model_parts" not in untimed

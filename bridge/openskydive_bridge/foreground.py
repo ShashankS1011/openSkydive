@@ -8,11 +8,13 @@ apps forward here; elsewhere nothing is read or brought back.
 
 watch_and_click needs only to read which app is in front, to stop when another comes there
 (``front_reader``): macOS reads it as above, Windows from the foreground window's process
-(``WindowsFront``), with nothing brought back there.
+(``WindowsFront``), Linux on X11 from the active window's process (``X11Front``), with nothing brought
+back on either.
 """
 
 import logging
 import re
+import socket
 import subprocess
 import sys
 from typing import Callable, Protocol
@@ -134,10 +136,63 @@ def _user32():
     return user32
 
 
-def front_reader(platform: str | None = None, user32=None) -> Callable[[], int | None] | None:
-    """What reads the app in front for watch_and_click (macOS, Windows), or None where nothing can.
+class X11Front:
+    """Reads the app in front on Linux under X11: the process of the window the window manager says is active.
 
-    Windows only reads it: nothing is brought back there (``desktop_foreground`` stays None).
+    The window manager names the active window in the root window's ``_NET_ACTIVE_WINDOW`` (EWMH), and the app
+    sets its process id in that window's ``_NET_WM_PID``. Either can be missing (a window manager without EWMH,
+    no window active, an app that does not set its pid): then it cannot be told, never a guess. A window whose
+    ``WM_CLIENT_MACHINE`` names another machine runs there, so its pid says nothing here: also None. Nothing
+    needs a permission; nothing is brought forward. ``display`` is an ``x11.Display`` (given for tests).
+    """
+
+    def __init__(self, display, host: str | None = None):
+        self._x = display
+        self._host = _short_host(host if host is not None else socket.gethostname())
+
+    def front(self) -> int | None:
+        try:
+            active = self._x.cardinals(self._x.root, "_NET_ACTIVE_WINDOW")
+            if not active or not active[0]:
+                return None
+            window = active[0]
+            machine = self._x.text(window, "WM_CLIENT_MACHINE")
+            if machine is not None and _short_host(machine) != self._host:
+                return None
+            pid = self._x.cardinals(window, "_NET_WM_PID")
+        except (OSError, ValueError):
+            return None
+        return pid[0] if pid and 0 < pid[0] < 2 ** 31 else None
+
+
+def _short_host(name: str) -> str:
+    return name.split(".", 1)[0].casefold()
+
+
+def _x11_front(display=None) -> Callable[[], int | None] | None:
+    """The X11 reader, or None where it cannot read: no X11 session (Wayland), no display, or a window manager
+    that does not name the active window."""
+    if display is None:
+        from . import x11
+
+        display = x11.open_display()
+        if display is None:
+            return None
+    try:
+        supported = display.cardinals(display.root, "_NET_SUPPORTED") or []
+    except (OSError, ValueError):
+        supported = []
+    if not display.atom("_NET_ACTIVE_WINDOW") or display.atom("_NET_ACTIVE_WINDOW") not in supported:
+        log.info("Cannot read the app in front here: the window manager does not name the active window (EWMH)")
+        display.close()
+        return None
+    return X11Front(display).front
+
+
+def front_reader(platform: str | None = None, user32=None, display=None) -> Callable[[], int | None] | None:
+    """What reads the app in front for watch_and_click (macOS, Windows, Linux on X11), or None where nothing can.
+
+    Windows and Linux only read it: nothing is brought back there (``desktop_foreground`` stays None).
     """
     system = platform or sys.platform
     if system == "darwin":
@@ -148,6 +203,8 @@ def front_reader(platform: str | None = None, user32=None) -> Callable[[], int |
             log.info("Cannot read the app in front here: user32 could not be loaded")
             return None
         return WindowsFront(user32).front
+    if system.startswith("linux"):
+        return _x11_front(display)
     return None
 
 

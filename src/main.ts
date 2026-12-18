@@ -20,7 +20,7 @@ import { createBarSizer } from "./ui/barSizer";
 import { createShellSync } from "./ui/shellSync";
 import { PanelKeys, previewShortcuts, shellShortcuts, type ShortcutSource } from "./ui/panelKeys";
 import { createView } from "./ui/view";
-import { VoiceLink, WebSpeechSource } from "./ui/voice";
+import { speechSourceFor, VoiceLink } from "./ui/voice";
 
 const params = new URLSearchParams(location.search);
 const root = document.getElementById("root") as HTMLElement;
@@ -45,12 +45,14 @@ async function startBar(): Promise<void> {
   const keys = await PanelKeys.load(await shortcutSource());
   const sync = tauri ? createShellSync(tauriShell, () => ({ quiet: appearance === "mascot" })) : () => {};
   let controller: Controller | null = null;
-  const speech = new WebSpeechSource();
+  const speech = await speechSourceFor(tauri ? ((await tauriShell.invoke("platform")) as string) : "", tauri ? tauriShell : null, navigator.language);
   const show = createView(
     root,
     (intent) => controller?.handle(intent),
     () => keys.labels(),
     speech.available,
+    undefined,
+    speech.reason ?? undefined,
   );
   const voice = new VoiceLink(speech, {
     heard: (text) => controller?.hear(text),
@@ -126,7 +128,8 @@ function startMascot(): void {
 
 async function startSettings(): Promise<void> {
   const platform = (await tauriShell.invoke("platform")) as Platform;
-  const view = await createSettingsView(root, tauriSettingsApi(platform), params.get("pane") ?? "models", new WebSpeechSource().available);
+  const speech = await speechSourceFor(platform, tauriShell, navigator.language);
+  const view = await createSettingsView(root, tauriSettingsApi(platform), params.get("pane") ?? "models", speech.available, speech.reason ?? undefined);
   listenJson<string>("show-pane", (pane) => void view.show(pane));
 }
 

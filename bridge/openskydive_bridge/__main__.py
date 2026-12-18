@@ -15,7 +15,7 @@ from .redact import Redactor, scrub_stderr
 from .scope import EveryApp, OneApp, Scope
 from .server import serve
 from .session import Session
-from .stdio import claim_stdout
+from .stdio import claim_stdout, stdin_reader
 
 PAUSE_VARIABLE = "OPENSKYDIVE_PAUSE_ON_INPUT"
 
@@ -66,10 +66,6 @@ def _hands_off(args) -> HandsOff | None:
     return HandsOff(desktop_idle())
 
 
-async def _read_line() -> str:
-    return await asyncio.to_thread(sys.stdin.readline)
-
-
 async def _run(args, redactor: Redactor) -> None:
     events = claim_stdout()
 
@@ -93,7 +89,7 @@ async def _run(args, redactor: Redactor) -> None:
         foreground=None if args.fake else desktop_foreground(),
     )
     try:
-        await serve(_read_line, session)
+        await serve(stdin_reader(), session)
     finally:
         await agent.close()
         await desktop.close()

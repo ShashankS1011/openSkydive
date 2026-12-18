@@ -91,8 +91,10 @@ TOOL_SCHEMA = {
                                                          f"at most {MAX_CLICKS}."},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
                    "description": "Only for a target with no text that shows somewhere new each time (a game's lit "
-                                  "cell): [x0, y0, x1, y1] in the window picture's pixels, the part where it shows "
-                                  "(at least 112 px each way, at most 60% of the window). Every click stays inside."},
+                                  "cell): [x0, y0, x1, y1] in the window picture's pixels, the whole part where it can show: all "
+                                  "of the grid or game area, edges included, not only where it is now (at least 112 "
+                                  "px each way, at most 60% of the window). Every click stays inside; a target that "
+                                  "shows outside it ends the clicking."},
     },
 }
 
@@ -109,12 +111,18 @@ CONTROL_DESCRIPTION = (
     "the mouse or keyboard or pauses. Answers how many clicks it made and why it stopped. Not for "
     "one click: use computer_use or run_plan."
 )
+# With `region` the two ways are named first, the area one first: a model that read only "does not follow a target
+# that moves" took it for the whole tool and clicked a game's moving cell one computer_use step at a time.
 REGION_DESCRIPTION = (
-    " With `region`, for a target with no text that shows "
-    "somewhere new each time (a game's lit cell): it clicks blocks like the first one found, only "
-    "inside that part of the window, and the user is shown the part when asked."
+    "Two ways. With `region`: keep clicking a target with no text that shows somewhere new each time (a game's "
+    "lit cell): give the whole grid or game area as `region`, edges included, not only where the target is now; "
+    "it clicks blocks like the first one found, only inside that part of the window, and the user is shown the "
+    "part when asked. Without `region`: "
 )
-TOOL_DESCRIPTION = CONTROL_DESCRIPTION + REGION_DESCRIPTION
+_STAYS_PUT = "so it does not follow a target that moves (a game's moving cell)"
+_CONTROL_WITH_REGION = CONTROL_DESCRIPTION.replace(_STAYS_PUT, "so without `region` it does not follow a target that moves")
+TOOL_DESCRIPTION = REGION_DESCRIPTION + _CONTROL_WITH_REGION[0].lower() + _CONTROL_WITH_REGION[1:]
+
 
 CONTROL_SECTION = f"""
 
@@ -128,11 +136,29 @@ found. It stops at `max_seconds` (default {DEFAULT_SECONDS:g}, at most {MAX_SECO
 changes or moves: read the app then, rather than starting it again.
 """
 REGION_SECTION = """For a target with no text that shows somewhere new each time (a game's lit cell), give `region=[x0, y0, x1, y1]`:
-the part of the window it shows in (at least 112 px each way, at most 60% of the window). It then clicks blocks of
+the whole part of the window it can show in: all of the grid or game area, its last row and column included, not
+only where the target is now, since a target that shows outside the region ends the clicking (at least 112 px each
+way, at most 60% of the window). It then clicks blocks of
 the same colour and size as the first one found, only inside that part, and stops when the window around it
 changes, something comes over it, or the target stops showing.
 """
-PROMPT_SECTION = CONTROL_SECTION + REGION_SECTION
+# With `region` the heading and the opening name both ways, the area one first (see REGION_DESCRIPTION).
+PROMPT_SECTION = f"""
+
+## watch_and_click: keep clicking a target, in an area or on one control that stays put
+
+Two ways. With `region`, a target that shows somewhere new each time; use it rather than clicking such a target
+again and again with computer_use. {REGION_SECTION}
+Without `region`, `watch_and_click(app, target)` clicks the control `target` describes (at most {TARGET_LIMIT}
+characters), again and again in the same place, checking before each click that it is still the same control.
+Not for one click, and without `region` not for a target that moves. The user is asked once, with the control it
+found. It stops at `max_seconds` (default {DEFAULT_SECONDS:g}, at most {MAX_SECONDS:g}) or `max_clicks` (default
+{DEFAULT_CLICKS}, at most {MAX_CLICKS}), when the user uses the mouse or keyboard, and when the control
+changes or moves: read the app then, rather than starting it again.
+"""
+# Said after a control-mode run that ended on a changed or moved control, where `region` is offered.
+MOVED_HINT = (" If the target shows somewhere new each time (a game's moving cell), call watch_and_click again "
+              "with `region` around where it shows, rather than clicking it with computer_use.")
 
 
 def offered(region: bool) -> tuple[dict, str, str]:
@@ -262,8 +288,10 @@ class WatchAndClick:
         hands_busy: Callable[[Agreement, float], Awaitable[str | None]] | None = None,
         hands_free: Callable[[Agreement], None] | None = None,
         frames=None,
+        on_cycle: Callable[[dict], None] | None = None,
     ):
-        """``desk``, ``hands_busy``, ``hands_free`` and ``frames`` are for the area mode alone (``AreaClicker``)."""
+        """``desk``, ``hands_busy``, ``hands_free``, ``frames`` and ``on_cycle`` are for the area mode alone
+        (``AreaClicker``)."""
         self._read = read
         self._backend = backend
         self._step = step
@@ -283,9 +311,15 @@ class WatchAndClick:
         self._area = AreaClicker(read, backend, step, authorize, watch=watch, holds=holds, front=front,
                                  revoke=revoke, user_moved=user_moved, run=run, clock=clock, sleep=sleep,
                                  preview=preview, system=system, desk=desk, hands_busy=hands_busy,
-                                 hands_free=hands_free, frames=frames)
+                                 hands_free=hands_free, frames=frames, on_cycle=on_cycle)
+        self._record_now: dict | None = None
+
+    def partial(self) -> dict | None:
+        """The record of the call in progress (or the last one), which a cancelled call never returns."""
+        return self._record_now
 
     async def __call__(self, arguments: object) -> Clicked:
+        self._record_now = self._area.last_record = None
         read = _arguments(arguments)
         if isinstance(read, str):
             return Clicked(f"Not run: {read}.", ended="invalid")
@@ -294,10 +328,14 @@ class WatchAndClick:
             return Clicked("Not run: watch_and_click cannot read when you last used the mouse or keyboard here, so "
                            "it could not stop for them.", ended="unsafe", record={"result": "unsafe"})
         if region is not None:
-            done = await self._area(app, target, region, seconds, most, click_code,
-                                    f"Click {quoted(target)} in {app} repeatedly, inside an area")
+            try:
+                done = await self._area(app, target, region, seconds, most, click_code,
+                                        f"Click {quoted(target)} in {app} repeatedly, inside an area")
+            finally:
+                self._record_now = self._area.last_record
             return Clicked(done.text, done.clicks, done.ended, done.record)
         record: dict = {"target_len": len(target), "max_seconds": seconds, "max_clicks": most, "cycles": []}
+        self._record_now = record
         title = f"Click {quoted(target)} in {app} repeatedly"
         note = await self._authorize(title, click_code(app, 0, 0), probe=True)
         if note is not None:  # Private mode, dry run, guide: nothing is read or run for a click that cannot happen

@@ -27,6 +27,20 @@ describe("createShellSync", () => {
     expect(shell.calls[0]).toEqual(["forward_state", { state: initialState() }]);
   });
 
+  it("asks for the edge ring when a task starts, and only when the marks change", () => {
+    const shell = recorder();
+    const sync = createShellSync(shell);
+    const idle = initialState();
+    const open = after(idle, [{ type: "ui/open" }]);
+    const running = after(open, [{ type: "ui/submit", task: "t1", text: "Export", at: 0 }]);
+    sync(idle);
+    sync(open);
+    sync(running);
+    sync(reduce(running, { type: "step", task: "t1", n: 1, title: "Clicking", dry: false }));
+    const marks = shell.calls.filter(([name]) => name === "set_marks").map(([, args]) => args);
+    expect(marks).toEqual([{ marks: { ring: "none", ink: false } }, { marks: { ring: "blue", ink: false } }]);
+  });
+
   it("records a finished task", () => {
     const shell = recorder();
     const sync = createShellSync(shell);

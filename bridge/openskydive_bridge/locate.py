@@ -263,6 +263,7 @@ async def locate_with(backend: Backend, image, target: str, run: Run, record: di
     or ``model failed`` when there is no point.
     """
     was_loaded = getattr(backend, "loaded", True)
+    asked = time.monotonic()  # the clock Stopwatch uses: "entered" minus this is the wait for the model's thread
     try:
         point = await run(backend.locate, image, target)
     except BackendError as error:
@@ -282,6 +283,10 @@ async def locate_with(backend: Backend, image, target: str, run: Run, record: di
     if not all(map(math.isfinite, (point.x, point.y, point.confidence))):
         record.update(result="model failed", error="not finite")
         return "Not available: the local model's answer was not a number."
+    parts = getattr(point, "parts", None)
+    if parts:  # OPENSKYDIVE_MODEL_TIMING=1 only
+        record["model_parts"] = {"queue": round((parts["entered"] - asked) * 1000, 1),
+                                 **{name: ms for name, ms in parts.items() if name != "entered"}}
     return point
 
 

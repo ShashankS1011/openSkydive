@@ -30,9 +30,9 @@ import platform
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from . import locate_weights
 from .locate_weights import MANIFEST, REPO, REVISION, WEIGHTS_FILE, Pinned, WeightsError, hub_cache  # noqa: F401
@@ -41,6 +41,9 @@ SWITCH = "OPENSKYDIVE_LOCATE"
 CHOICE = "OPENSKYDIVE_LOCATE_BACKEND"
 WEIGHTS = locate_weights.WEIGHTS_SETTING
 PRELOAD = "OPENSKYDIVE_LOCATE_PRELOAD"
+# For measuring only: with 1 the MLX backend splits each look's time into its stages (Located.parts), forcing MLX's
+# lazy work at each so it lands in its own stage. Off (the default) nothing is timed and nothing extra is forced.
+TIMING = "OPENSKYDIVE_MODEL_TIMING"
 
 _LOG = logging.getLogger(__name__)
 
@@ -57,6 +60,41 @@ class Located:
     x: float
     y: float
     confidence: float
+    # With OPENSKYDIVE_MODEL_TIMING=1 only: the monotonic time the look began ("entered") and ms per stage.
+    parts: dict | None = field(default=None, compare=False)
+
+
+def timing_on(env: Mapping[str, str]) -> bool:
+    return (env.get(TIMING) or "").strip() == "1"
+
+
+class Stopwatch:
+    """A look's stages, timed only when ``on``: ms from the end of the stage before (or the look's start) to each
+    ``lap``, after forcing the arrays it is given (``evaluate``: MLX's ``eval``, whose work is otherwise done later,
+    in whichever stage first needs the numbers). Off, ``lap`` does nothing at all and ``parts`` is None."""
+
+    def __init__(self, on: bool, evaluate: Callable[..., Any], clock: Callable[[], float] = time.monotonic):
+        self.on, self._evaluate, self._clock = on, evaluate, clock
+        self._parts: dict | None = None
+        self._last = 0.0
+
+    def start(self) -> None:
+        if self.on:
+            self._last = self._clock()
+            self._parts = {"entered": self._last}
+
+    def lap(self, name: str, *arrays) -> None:
+        if not self.on or self._parts is None:
+            return
+        if arrays:
+            self._evaluate(*arrays)
+        now = self._clock()
+        self._parts[name] = round((now - self._last) * 1000, 1)
+        self._last = now
+
+    def parts(self) -> dict | None:
+        parts, self._parts = self._parts, None
+        return parts
 
 
 class Backend(Protocol):
@@ -198,7 +236,7 @@ def _load(kind: str, folder: Path, env: Mapping[str, str], manifest: Mapping[str
     if kind == "mlx":
         from .gui_actor_mlx import GuiActorMLX
 
-        return GuiActorMLX(staged)
+        return GuiActorMLX(staged, timing=timing_on(env))
     import torch
 
     from .gui_actor_torch import GuiActorTorch

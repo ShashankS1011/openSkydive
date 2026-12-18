@@ -8,6 +8,7 @@ import time
 from io import BytesIO
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image, ImageDraw
 
 from openskydive_bridge.authorizer import valid_preview
@@ -144,7 +145,7 @@ async def inline(function, *args):
 
 
 def loop(desk, *, model=Model, front=lambda: 5, holds=lambda: 0, hands=None, revoked=None, moved=None,
-         frames=None):
+         frames=None, on_cycle=None):
     async def nap(seconds):
         desk.now += seconds
 
@@ -152,7 +153,7 @@ def loop(desk, *, model=Model, front=lambda: 5, holds=lambda: 0, hands=None, rev
                          sleep=nap, clock=desk.clock, run=inline, front=front,
                          revoke=(revoked.append if revoked is not None else (lambda agreement: None)),
                          user_moved=moved, desk=StillDesk(), hands_busy=overlay_ready, hands_free=overlay_freed,
-                         frames=frames)
+                         frames=frames, on_cycle=on_cycle)
 
 
 def go(clicker, region=REGION, seconds=30, most=20):
@@ -1133,3 +1134,78 @@ def test_the_area_question_reaches_the_bridges_authorizer_through_the_agent_with
     assert valid_preview(sent["preview"]) and sent["preview"] == made[0]["preview"]
     assert sent["screen_text"] == made[0]["screen_text"] and "Lives left" in sent["screen_text"]
     assert sent["target"] == made[0]["target"] == "the lit cell"
+
+
+def test_each_cycle_goes_to_the_run_log_as_it_ends_with_numbers_and_codes_alone():
+    """The run log has every cycle even when the call never returns (the app closed), and no window text."""
+    import json
+
+    from openskydive_bridge.watch_area import cycle_line
+
+    told = []
+    desk = Desk([{"lit": (2, 3), "lines": [("Score 0", 200, 410)]}, {"lit": (4, 4), "lines": [("Score 1", 200, 410)]},
+                 {"lit": (5, 1), "lines": [("Score 2", 200, 410), ("Game over", 260, 300)]}])
+    done = go(loop(desk, on_cycle=told.append))
+    assert done.ended == "new_text" and "'game over'" in done.text
+    assert [line["n"] for line in told] == list(range(1, len(done.record["cycles"]) + 1))
+    assert told == [cycle_line(n, c) for n, c in enumerate(done.record["cycles"], 1)]
+    assert any("model_ms" in line and "at" in line for line in told)
+    written = json.dumps(told).lower()
+    assert "score" not in written and "game" not in written
+    kept = cycle_line(3, {"model_ms": 1.5, "reacted": True, "miss": "low_score", "at": {"model": 2.0, "x": "y"},
+                          "detail": "Game over", "source": "x" * 41, "lines": [("Game over", 1, 2)],
+                          "model_parts": {"queue": 0.4, "vision": 90.0, "note": "Game over"}})
+    assert kept == {"n": 3, "model_ms": 1.5, "reacted": True, "miss": "low_score", "at": {"model": 2.0},
+                    "model_parts": {"queue": 0.4, "vision": 90.0}}
+
+
+def test_a_run_log_that_fails_never_stops_the_clicking():
+    def broken(line):
+        raise OSError("disk full")
+
+    desk = Desk(moving(8))
+    done = go(loop(desk, on_cycle=broken), most=4)
+    assert done.ended == "limit_clicks" and done.clicks == 4
+
+
+class Stopping(Model):
+    """Cancelled from outside at the model's fourth look, after some clicks."""
+
+    calls = 0
+
+    def locate(self, image, description):
+        type(self).calls += 1
+        if type(self).calls == 4:
+            raise asyncio.CancelledError()
+        return super().locate(image, description)
+
+
+def test_a_cancelled_call_keeps_what_it_did_where_it_can_be_logged():
+    """Cancelled from outside (a new instruction, the app closing): its record says so and stays reachable."""
+    told = []
+    clicker = loop(Desk(moving(12)), model=type("Stop", (Stopping,), {"calls": 0}), on_cycle=told.append)
+    try:
+        go(clicker)
+        raise AssertionError("not cancelled")
+    except asyncio.CancelledError:
+        pass
+    partial = clicker.partial()
+    assert partial["ended"] == "stopped" and partial["clicks"] >= 2 and len(told) == len(partial["cycles"])
+
+
+def test_the_tool_logs_a_cancelled_calls_record_and_the_area_modes_cycles_as_a_count():
+    jiuwen_local_tools = pytest.importorskip("openskydive_bridge.jiuwen_local_tools",
+                                             reason="the agent's tools need openjiuwen, which CI does not install")
+    told, logged = [], []
+    clicker = loop(Desk(moving(12)), model=type("Stop", (Stopping,), {"calls": 0}), on_cycle=told.append)
+    tool = jiuwen_local_tools.WatchAndClickTool(clicker, logged.append)
+    arguments = {"app": 7, "target": "the lit cell", "max_seconds": 30, "max_clicks": 20, "region": REGION}
+    try:
+        asyncio.run(tool.invoke(arguments))
+        raise AssertionError("not cancelled")
+    except asyncio.CancelledError:
+        pass
+    assert len(logged) == 1 and logged[0].ended == "stopped" and logged[0].record["ended"] == "stopped"
+    line = jiuwen_local_tools.logged(logged[0].record)
+    assert line["cycles"] == len(told) and line["mode"] == "area"
+    assert jiuwen_local_tools.logged({"cycles": [{}], "clicks": 1}) == {"cycles": [{}], "clicks": 1}  # control mode

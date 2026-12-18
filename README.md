@@ -448,9 +448,10 @@ in Settings → Updates → *Check for updates*.
 - **History** stays on your computer and keeps no screenshots. Private mode writes nothing to it.
 - **The update check** is one GET request to `api.github.com` for the latest release, at launch and once a
   day, with a generic user agent and nothing else about you. Turn it off in Settings → Updates.
-- **Voice** is turned into text by the system webview's speech recognition, where the webview has it. That
-  service may send your audio to Apple (macOS) or Microsoft (Windows). Type instead to keep it local. On
-  Linux, voice works only where WebKitGTK has speech recognition.
+- **Voice** on macOS is turned into text by the system speech recogniser on your Mac only. If your language
+  cannot be recognised on the Mac, voice is off and nothing is sent. On Windows it uses the webview's speech
+  recognition, which may send your audio to Microsoft; type instead to keep it local. On Linux, voice works
+  only where WebKitGTK has speech recognition.
 
 ## Check your setup
 
@@ -485,7 +486,8 @@ your own computer with no key. See [Models](#models).
 ### Can it run with a local model?
 
 Yes. Pick Ollama or LM Studio in Settings → Models, and model calls stay on your computer. Voice is separate:
-the system's speech recognition may send your audio to Apple or Microsoft. Type the task to keep it local. See
+on macOS it stays on your Mac; on Windows the speech recognition may send your audio to Microsoft. Type the task
+to keep it local. See
 [What leaves your computer](#what-leaves-your-computer).
 
 ### Can I try it without a key?

@@ -123,3 +123,78 @@ describe("WebSpeechSource", () => {
     expect(seen).toEqual([["export this", true]]);
   });
 });
+
+class FakeShell {
+  calls: [string, Record<string, unknown> | undefined][] = [];
+  handlers = new Map<string, (payload: unknown) => void>();
+  status: unknown = { available: true, reason: null };
+  invoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
+    this.calls.push([command, args]);
+    return Promise.resolve(command === "voice_status" ? this.status : null);
+  }
+  listen(event: string, handler: (payload: unknown) => void): () => void {
+    this.handlers.set(event, handler);
+    return () => this.handlers.delete(event);
+  }
+  emit(event: string, payload: unknown): void {
+    this.handlers.get(event)?.(payload);
+  }
+}
+
+describe("NativeSpeechSource", () => {
+  it("asks the app to listen in the bar's language and passes on what it hears", async () => {
+    const { NativeSpeechSource } = await import("../src/ui/voice");
+    const shell = new FakeShell();
+    const source = new NativeSpeechSource(shell, { available: true, reason: null }, "zh-CN");
+    const seen: [string, boolean][] = [];
+    source.start((text, final) => seen.push([text, final]));
+    shell.emit("voice-text", { text: "打开备忘录", final: false });
+    shell.emit("voice-text", { text: "打开备忘录。", final: true });
+    expect(shell.calls).toEqual([["voice_start", { locale: "zh-CN" }]]);
+    expect(seen).toEqual([["打开备忘录", false], ["打开备忘录。", true]]);
+  });
+
+  it("stops the app listening and hears nothing after", async () => {
+    const { NativeSpeechSource } = await import("../src/ui/voice");
+    const shell = new FakeShell();
+    const source = new NativeSpeechSource(shell, { available: true, reason: null }, "en-US");
+    const seen: string[] = [];
+    source.start((text) => seen.push(text));
+    source.stop();
+    shell.emit("voice-text", { text: "late", final: true });
+    expect(shell.calls.map(([command]) => command)).toEqual(["voice_start", "voice_stop"]);
+    expect(seen).toEqual([]);
+    source.stop();
+    expect(shell.calls).toHaveLength(2);
+  });
+
+  it("finishes a spoken sentence into the task entry through VoiceLink", async () => {
+    const { NativeSpeechSource } = await import("../src/ui/voice");
+    const shell = new FakeShell();
+    const { voice, submitted } = link(new NativeSpeechSource(shell, { available: true, reason: null }, "en-US") as never);
+    voice.update(prompt);
+    shell.emit("voice-text", { text: "open notes", final: true });
+    expect(submitted).toEqual(["open notes"]);
+  });
+});
+
+describe("speechSourceFor", () => {
+  it("uses the app's own listener on macOS and says why it is off", async () => {
+    const { speechSourceFor, NativeSpeechSource } = await import("../src/ui/voice");
+    const shell = new FakeShell();
+    shell.status = { available: false, reason: "Speech recognition for xx does not run on this Mac." };
+    const source = await speechSourceFor("mac", shell, "xx");
+    expect(source).toBeInstanceOf(NativeSpeechSource);
+    expect(source.available).toBe(false);
+    expect(source.reason).toBe("Speech recognition for xx does not run on this Mac.");
+    expect(shell.calls).toEqual([["voice_status", { locale: "xx" }]]);
+  });
+
+  it("keeps the webview's recognition on Windows and Linux", async () => {
+    const { speechSourceFor, WebSpeechSource } = await import("../src/ui/voice");
+    const shell = new FakeShell();
+    expect(await speechSourceFor("windows", shell, "en-US")).toBeInstanceOf(WebSpeechSource);
+    expect(await speechSourceFor("linux", shell, "en-US")).toBeInstanceOf(WebSpeechSource);
+    expect(shell.calls).toEqual([]);
+  });
+});

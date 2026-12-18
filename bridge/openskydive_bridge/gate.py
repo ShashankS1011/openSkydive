@@ -26,7 +26,8 @@ _RISKY = re.compile(
 )
 # The same in the languages a request or an app's own labels are most often in, since the model may write
 # a title in the request's language and a button's label is in the app's (desktop 12-16: a Spanish form
-# task's "Envía el formulario" ran unasked). Spanish, French, German, Portuguese, Italian, Russian, Dutch. Read in
+# task's "Envía el formulario" ran unasked). Spanish, French, German, Portuguese, Italian, Russian, Dutch,
+# and Hindi below (its own patterns: Devanagari needs different word boundaries). Read in
 # the title, the code and an element's label (see risky_element). German "zahlen" alone is not here: it is
 # also the noun "numbers" ("Zahlen eingeben"); "bezahlen" is. Russian "перевести" and "перевод" are not
 # here: they also mean "translate" ("Перевести текст на английский"). Dutch "indien" alone is not here: it
@@ -73,6 +74,46 @@ _CONFIRM = re.compile(
     re.IGNORECASE,
 )
 _CONFIRM_CJK = re.compile("确认|確認|确定|確定|확인")
+# Hindi in Devanagari. Python's \b fails after a combining mark (भेजें, हटाएँ, पुष्टि end in one), so these
+# end with a lookahead for any Devanagari character instead, and start with the matching lookbehind.
+# Core forms are phrases with करें ("do"): जमा करें (submit), प्रकाशित करें (publish), ऑर्डर करें (place an
+# order). जमा, पोस्ट, प्रकाशित, ऑर्डर, खाली and ट्रांसफर alone are not here: they are also a noun, an
+# adjective or a status ("प्रकाशित पोस्ट देखें", "ऑर्डर देखें", "खाली फ़ोल्डर"), so only the phrase counts.
+# साझा करें (share), स्वीकार करें (accept), साफ़ करें (clean, clear a search) and ठीक है / हाँ (OK, yes)
+# are not here, as share, accept and OK are not risky in English. अदा करें is left out until a Hindi
+# speaker confirms it is a button form; भुगतान करें is the payment phrase here. खरीदारी (shopping) and
+# past forms (भेजा, हटाया: already done, as in "भेजा गया संदेश देखें") are not here. Roman-script Hindi
+# is not covered. पासवर्ड, like password, is read in the title and the code only, not in a label.
+# The ाएँ endings are also spelled with an anusvara (हटाएं, मिटाएं, चुकाएं), and खरीद with a
+# single-character nukta (ख़रीदें, U+0959) as well as ख + nukta. Compound verbs ask too: the stem with
+# दो/दें/दीजिए/देना or लो/लें/लीजिए/लेना (भेज दो, हटा दें, खरीद लो), and the करें phrases with कर दो and
+# its like (प्रकाशित कर दो). Their past forms (भेज दिया, हटा दिया, प्रकाशित कर दिया: already done)
+# are not here either.
+_RISKY_HINDI = re.compile(
+    r"(?<![\u0900-\u097F])(?:भेज(?:ें|ो|िए|िये|ना)|हट(?:ाएँ|ाएं|ायें|ाओ|ाइए|ाना)|मिट(?:ाएँ|ाएं|ायें|ाओ|ाइए|ाना)"
+    r"|डिलीट|(?:ख़?|\u0959)रीद(?:ें|ो|िए|िये|ना)|चुक(?:ाएँ|ाएं|ायें|ाओ|ाइए|ाना)|सबमिट|भुगतान|स्थानांतरण)(?![\u0900-\u097F])"
+)
+_RISKY_HINDI_PHRASE = re.compile(
+    r"(?<![\u0900-\u097F])(?:जमा|भुगतान|प्रकाशित|पोस्ट|खाली|डिलीट|सबमिट|ट्रांसफर|ऑर्डर)"
+    r"\s+(?:करें|करो|कीजिए|करिए|करना"
+    r"|कर\s+(?:दो|दें|दीजिए|दीजिये|देना|लो|लें|लीजिए|लीजिये|लेना))(?![\u0900-\u097F])"
+)
+_RISKY_HINDI_COMPOUND = re.compile(
+    r"(?<![\u0900-\u097F])(?:भेज|हटा|मिटा|चुका|(?:ख़?|\u0959)रीद)"
+    r"\s+(?:दो|दें|दीजिए|दीजिये|देना|लो|लें|लीजिए|लीजिये|लेना)(?![\u0900-\u097F])"
+)
+_PASSWORD_HINDI = re.compile(r"(?<![\u0900-\u097F])पासवर्ड(?![\u0900-\u097F])")
+# Confirm in Hindi, read only in a label like _CONFIRM: a title's पुष्टि करें can mean "check that …".
+_CONFIRM_HINDI = re.compile(r"(?<![\u0900-\u097F])(?:पुष्टि|कन्फर्म)(?![\u0900-\u097F])")
+_CONFIRM_HINDI_PHRASE = re.compile(
+    r"(?<![\u0900-\u097F])पुष्टि\s+(?:करें|करो|कीजिए|करिए|करना)(?![\u0900-\u097F])"
+)
+# The first word of a Hindi phrase or compound above, for _may_be_risky: जमा करें, भेज दो and their like
+# have no single risky word, so the word the phrase starts with is what the quick look can find.
+_HINDI_PHRASE_STARTS = frozenset((
+    "जमा", "भुगतान", "प्रकाशित", "पोस्ट", "खाली", "डिलीट", "सबमिट", "ट्रांसफर", "ऑर्डर",
+    "भेज", "हटा", "मिटा", "चुका", "खरीद", "ख़रीद", "\u0959रीद", "पुष्टि",
+))
 # The English words for an element's label: not password or passcode, which a field or a "Forgot
 # password?" link is labelled with, and which only typing makes risky (read in the title and the code).
 _RISKY_LABEL = re.compile(
@@ -97,7 +138,9 @@ _ROLES = ("secure text field", "menu bar item", "full screen button", "pop up bu
 # since a row, a cell or an image may be clickable ("row (clickable) Delete account").
 _NOT_PRESSED = {"text", "static text", "textfield", "text field", "text area", "search field",
                 "secure text field", "heading", "文本", "静态文本", "文本栏", "文本框", "安全文本栏", "文本区域", "搜索栏", "标题"}
-_LETTERS = re.compile(r"[^\W\d_]+")
+# A label's words. Devanagari combining marks (vowel signs, the virama, nukta, anusvara and the rest) are
+# not word characters to Python, so without them भेजें splits into भ and ज; keep them with their letter.
+_LETTERS = re.compile(r"(?:[^\W\d_]|[\u0900-\u0903\u093a-\u094f\u0951-\u0957\u0962-\u0963])+")
 
 
 def _role_and_name(line: str) -> tuple[str, str]:
@@ -117,15 +160,17 @@ _POST = re.compile(r"post(?:s|ing)?", re.IGNORECASE)
 
 @lru_cache(maxsize=8192)  # labels repeat their words, and a tree near 2 MB is read on the event loop
 def _risky_label_word(word: str) -> bool:
-    return any(p.fullmatch(word) for p in (_RISKY_LABEL, _RISKY_ELSEWHERE, _CONFIRM))
+    return any(p.fullmatch(word) for p in (_RISKY_LABEL, _RISKY_ELSEWHERE, _CONFIRM, _RISKY_HINDI, _CONFIRM_HINDI))
 
 
 def _may_be_risky(label: str) -> bool:
     """Whether risky_element could ask about this label: each word of a line's name is one of the label's
     runs of letters (the role, the states and what follows a comma are cut at characters that are not
-    letters), so one of them is a risky word, or starts the checkout phrase, or a CJK word is in it."""
+    letters), so one of them is a risky word, or starts the checkout phrase or a Hindi phrase or
+    compound (जमा करें, भेज दो: no single word of theirs is risky), or a CJK word is in it."""
     return bool(_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label)) or any(
-        _risky_label_word(w) or w[:6].casefold() == "оформи" for w in _LETTERS.findall(label))
+        _risky_label_word(w) or w in _HINDI_PHRASE_STARTS or w[:6].casefold() == "оформи"
+        for w in _LETTERS.findall(label))
 
 
 def risky_element(label: str) -> bool:
@@ -133,9 +178,10 @@ def risky_element(label: str) -> bool:
     line) is one that is pressed and whose label names something hard to take back.
 
     A label's risky word counts as its first word ("Delete everything", "Enviar el formulario"), a risky phrase
-    at its start ("Оформить заказ"), anywhere in a label of up to four words ("Yes, delete everything", "Save
-    and send", "Click here to submit"), but "post" only in one of up to two ("Read the blog post", "Find a
-    post office" do not ask); not inside a longer one; Chinese, Japanese and Korean words anywhere."""
+    at its start ("Оформить заказ", "जमा करें", "भेज दो"), anywhere in a label of up to four words ("Yes, delete
+    everything", "Save and send", "Click here to submit"), but "post" only in one of up to two ("Read the blog
+    post", "Find a post office" do not ask); not inside a longer one; Chinese, Japanese and Korean words
+    anywhere."""
     if not label or not _may_be_risky(label):
         return False
     for line in label.splitlines():
@@ -146,6 +192,11 @@ def risky_element(label: str) -> bool:
             return True
         words = _LETTERS.findall(name)
         if words and (_risky_label_word(words[0]) or _CHECKOUT.match(" ".join(words))
+                      or _RISKY_HINDI_PHRASE.match(" ".join(words))
+                      or _RISKY_HINDI_COMPOUND.match(" ".join(words))
+                      or (len(words) <= 4 and (_RISKY_HINDI_PHRASE.search(" ".join(words))
+                                               or _RISKY_HINDI_COMPOUND.search(" ".join(words))))
+                      or _CONFIRM_HINDI_PHRASE.match(" ".join(words))
                       or (len(words) <= 2 and any(map(_risky_label_word, words)))
                       or (len(words) <= 4 and any(_risky_label_word(w) and not _POST.fullmatch(w) for w in words))):
             return True
@@ -155,7 +206,9 @@ def risky_element(label: str) -> bool:
 def risky_words(text: str) -> bool:
     """Whether a title or code names something hard to take back or private."""
     return bool(text) and bool(_RISKY.search(text) or _RISKY_ELSEWHERE.search(text) or _CHECKOUT.search(text)
-                               or _RISKY_CJK.search(text))
+                               or _RISKY_CJK.search(text) or _RISKY_HINDI.search(text)
+                               or _RISKY_HINDI_PHRASE.search(text) or _RISKY_HINDI_COMPOUND.search(text)
+                               or _PASSWORD_HINDI.search(text))
 
 
 _PRESS_KEY = re.compile(r"\.press_key\s*\(")

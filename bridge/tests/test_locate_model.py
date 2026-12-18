@@ -187,14 +187,15 @@ def fake_backends(monkeypatch):
     class Model:
         name = "stand-in"
 
-        def __init__(self, kind, folder):
+        def __init__(self, kind, folder, timing=False):
             loads.append((kind, folder))
+            self.timing = timing
 
         def locate(self, image, description):
             return Located(1, 2, 0.5)
 
     mlx = ModuleType("openskydive_bridge.gui_actor_mlx")
-    mlx.GuiActorMLX = lambda folder: Model("mlx", folder)
+    mlx.GuiActorMLX = lambda folder, timing=False: Model("mlx", folder, timing)
     torch_backend = ModuleType("openskydive_bridge.gui_actor_torch")
     torch_backend.GuiActorTorch = lambda folder, settings, torch: Model(("torch", settings), folder)
     monkeypatch.setitem(sys.modules, "openskydive_bridge.gui_actor_mlx", mlx)
@@ -334,3 +335,30 @@ def test_a_gpu_is_looked_for_without_importing_torch():
     assert gpu_present("linux", "aarch64", which=lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     assert not gpu_present("win32", "AMD64", which=lambda name: None)
     assert not gpu_present("darwin", "x86_64", which=lambda name: None)
+
+
+@pytest.mark.parametrize("value, on", [("1", True), ("", False), ("0", False), ("yes", False)])
+def test_the_timing_switch_reaches_the_mlx_backend_only_when_it_is_1(tmp_path, monkeypatch, value, on):
+    fake_backends(monkeypatch)
+    backend = pick({**snapshot(tmp_path), "OPENSKYDIVE_MODEL_TIMING": value})
+    backend.locate(None, "x")
+    assert backend.load().timing is on
+
+
+def test_a_stopwatch_that_is_off_times_nothing_and_forces_nothing():
+    from openskydive_bridge.locate_model import Stopwatch
+
+    forced, clock = [], iter([10.0, 10.1, 10.4, 10.45]).__next__
+    off = Stopwatch(False, lambda *arrays: forced.append(arrays), clock)
+    off.start()
+    off.lap("prep")
+    off.lap("vision", "embeddings")
+    assert off.parts() is None and forced == []
+    on = Stopwatch(True, lambda *arrays: forced.append(arrays), clock)
+    on.start()
+    on.lap("prep")
+    on.lap("vision", "embeddings")
+    on.lap("head")
+    assert on.parts() == {"entered": 10.0, "prep": 100.0, "vision": 300.0, "head": 50.0}
+    assert forced == [("embeddings",)] and on.parts() is None  # taken once
+    assert Located(1, 2, 0.5, parts={"prep": 1.0}) == Located(1, 2, 0.5)  # timing never changes an answer

@@ -102,3 +102,70 @@ export class WebSpeechSource implements SpeechSource {
     recognition?.stop();
   }
 }
+
+/** What the native listener needs from the desktop shell. */
+export interface VoiceShell {
+  invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
+  listen(event: string, handler: (payload: unknown) => void): () => void;
+}
+
+/** Whether the native listener works here, and if not, why (from `voice_status`). */
+export interface VoiceStatus {
+  available: boolean;
+  reason: string | null;
+}
+
+/**
+ * The app's own listener (macOS): the microphone and the system speech recogniser, on this Mac only.
+ * WKWebView's speech recognition gives no text inside the app, so on macOS this replaces `WebSpeechSource`.
+ */
+export class NativeSpeechSource implements SpeechSource {
+  private unlisten: (() => void)[] = [];
+
+  constructor(
+    private readonly shell: VoiceShell,
+    private readonly status: VoiceStatus,
+    private readonly locale: string,
+  ) {}
+
+  get available(): boolean {
+    return this.status.available;
+  }
+
+  /** Why voice is not available, for the greyed-out mic. */
+  get reason(): string | null {
+    return this.status.reason;
+  }
+
+  start(onText: (text: string, final: boolean) => void): void {
+    this.stop();
+    this.unlisten = [
+      this.shell.listen("voice-text", (payload) => {
+        const heard = payload as { text: string; final: boolean };
+        onText(heard.text, heard.final);
+      }),
+      this.shell.listen("voice-ended", (reason) => console.warn(`Voice stopped: ${String(reason)}`)),
+    ];
+    this.shell.invoke("voice_start", { locale: this.locale }).catch((error: unknown) => {
+      console.warn(`Voice did not start: ${String(error)}`);
+    });
+  }
+
+  stop(): void {
+    if (this.unlisten.length === 0) return;
+    for (const unlisten of this.unlisten) unlisten();
+    this.unlisten = [];
+    void this.shell.invoke("voice_stop").catch(() => {});
+  }
+}
+
+/** The listener for this platform: the app's own on macOS, the webview's elsewhere. */
+export async function speechSourceFor(platform: string, shell: VoiceShell | null, locale: string): Promise<SpeechSource & { reason?: string | null }> {
+  if (platform !== "mac" || shell === null) return new WebSpeechSource();
+  try {
+    const status = (await shell.invoke("voice_status", { locale })) as VoiceStatus;
+    return new NativeSpeechSource(shell, status, locale);
+  } catch (error) {
+    return new NativeSpeechSource(shell, { available: false, reason: String(error) }, locale);
+  }
+}

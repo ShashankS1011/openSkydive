@@ -11,7 +11,8 @@ use serde::Deserialize;
 use tauri::menu::{Menu, MenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Window,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -32,6 +33,7 @@ use crate::login_env;
 use crate::notes::{self, AppNotes, NotesFile};
 use crate::permissions::{self, Permissions};
 use crate::remote::{self, RemoteAction, RemoteHub, Reply};
+use crate::ring::{self, Marks, Ring};
 use crate::running_apps;
 use crate::settings::{Appearance, FileStore, Settings, SettingsStore};
 use crate::shortcuts::{self, Platform};
@@ -83,6 +85,8 @@ struct Core {
     update: Mutex<Option<Update>>,
     /// Wakes the update watcher early, when its switch in Settings changes.
     update_nudge: mpsc::Sender<()>,
+    /// The edge ring and whether the guide ink is up, as last asked by the overlay. Used on the main thread only.
+    marks: Mutex<Marks>,
 }
 
 fn now_ms() -> u64 {
@@ -176,7 +180,7 @@ fn work_areas(win: &WebviewWindow) -> Vec<Area> {
         .unwrap_or_default()
 }
 
-fn cover_screen(win: &WebviewWindow) {
+fn cover_screen(win: &Window) {
     if let Some(monitor) = win.primary_monitor().ok().flatten() {
         let _ = win.set_position(*monitor.position());
         let _ = win.set_size(*monitor.size());
@@ -494,6 +498,24 @@ fn forward_state(app: AppHandle, state: serde_json::Value) {
     let _ = app.emit_to(MASCOT, "overlay-state", &state);
 }
 
+/// The overlay's marks: the edge ring while the agent acts, and the full-screen ink only while a guide shows a mark.
+#[tauri::command]
+fn set_marks(app: AppHandle, core: tauri::State<'_, Core>, marks: Marks) {
+    let mut held = core.marks.lock().unwrap();
+    let change = ring::change(*held, marks);
+    *held = marks;
+    drop(held);
+    if let Some(next) = change.ring {
+        show_ring(&app, next);
+    }
+    if let Some(wanted) = change.ink {
+        if let Some(ink) = app.get_webview_window(INK) {
+            let ink = ink.as_ref().window();
+            let _ = if wanted && see_through(&ink) { show_ink(&ink) } else { ink.hide() };
+        }
+    }
+}
+
 #[tauri::command]
 fn mascot_clicked(app: AppHandle) {
     shortcut_fired(&app, "toggle");
@@ -779,22 +801,69 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(MASCOT_SIZE.0, MASCOT_SIZE.1)
         .visible(false)
         .build()?;
+    let ink = ink.as_ref().window();
     above_the_dock(&ink);
     keep_click_through(&ink);
     follow_compositor(&ink);
-    if see_through(&ink) {
-        show_ink(&ink)?;
+    for side in ring::SIDES {
+        let strip = tauri::window::WindowBuilder::new(app, side)
+            .title("openSkydive ring")
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            .focusable(false)
+            .visible_on_all_workspaces(true)
+            // Kept out of screen captures, so the agent never sees the overlay in its screenshots.
+            .content_protected(hidden_from_capture())
+            .visible(false)
+            .build()?;
+        above_the_dock(&strip);
+        keep_click_through(&strip);
     }
     Ok(())
 }
 
-fn show_ink(ink: &WebviewWindow) -> tauri::Result<()> {
+/// Shows the four edge strips in the ring's colour, or hides them. A strip is a plain window with no web view.
+fn show_ring(app: &AppHandle, next: Ring) {
+    let strips: Vec<Window> = ring::SIDES.iter().filter_map(|side| app.get_window(side)).collect();
+    let Some(color) = next.color() else {
+        for strip in &strips {
+            let _ = strip.hide();
+        }
+        return;
+    };
+    let Some(screen) = strips.first().and_then(|strip| strip.primary_monitor().ok().flatten()) else {
+        return;
+    };
+    let (at, size) = (screen.position(), screen.size());
+    let rects = ring::strips(at.x, at.y, size.width, size.height, screen.scale_factor());
+    for (strip, rect) in strips.iter().zip(rects) {
+        let _ = strip.set_background_color(Some(color.into()));
+        if !strip.is_visible().unwrap_or(false) {
+            let _ = show_click_through(strip);
+        }
+        // Placed once it is up: at this level, showing it moves it off the top of the screen.
+        let _ = strip.set_position(PhysicalPosition::new(rect.x, rect.y));
+        let _ = strip.set_size(PhysicalSize::new(rect.w, rect.h));
+    }
+}
+
+/// Shows a window that never takes the mouse.
+fn show_click_through(win: &Window) -> tauri::Result<()> {
     #[cfg(not(target_os = "linux"))]
-    ink.set_ignore_cursor_events(true)?;
-    ink.show()?;
+    win.set_ignore_cursor_events(true)?;
+    win.show()?;
     // Shown first on Linux: tao panics on click-through for a window that is not shown yet (tao#1409).
     #[cfg(target_os = "linux")]
-    ink.set_ignore_cursor_events(true)?;
+    win.set_ignore_cursor_events(true)?;
+    Ok(())
+}
+
+fn show_ink(ink: &Window) -> tauri::Result<()> {
+    show_click_through(ink)?;
     // Placed once it is up: at this level, showing it moves it off the top of the screen.
     cover_screen(ink);
     Ok(())
@@ -803,9 +872,9 @@ fn show_ink(ink: &WebviewWindow) -> tauri::Result<()> {
 /// Openbox reads a click-through shape only when it changes after the window manager takes the window, which is
 /// after `show` returns, so its frame would catch every click: set the shape again on the resize that follows.
 #[cfg(target_os = "linux")]
-fn keep_click_through(ink: &WebviewWindow) {
-    let again = ink.clone();
-    ink.on_window_event(move |event| {
+fn keep_click_through(win: &Window) {
+    let again = win.clone();
+    win.on_window_event(move |event| {
         if let tauri::WindowEvent::Resized(_) = event {
             if again.is_visible().unwrap_or(false) {
                 let _ = again.set_ignore_cursor_events(true);
@@ -815,31 +884,32 @@ fn keep_click_through(ink: &WebviewWindow) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn keep_click_through(_ink: &WebviewWindow) {}
+fn keep_click_through(_win: &Window) {}
 
 /// Without a compositor, X draws the see-through ink as a black screen over everything, so it stays hidden there.
 #[cfg(target_os = "linux")]
-fn see_through(ink: &WebviewWindow) -> bool {
+fn see_through(ink: &Window) -> bool {
     use gtk::prelude::WidgetExt;
     ink.gtk_window()
         .is_ok_and(|window| window.screen().is_some_and(|screen| screen.is_composited()))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn see_through(_ink: &WebviewWindow) -> bool {
+fn see_through(_ink: &Window) -> bool {
     true
 }
 
-/// The compositor can stop or start while the app runs: the ink hides with it and comes back with it.
+/// The compositor can stop or start while the app runs: the ink hides with it and comes back with it, if a guide
+/// mark still wants it. The edge strips are solid, so they need no compositor.
 #[cfg(target_os = "linux")]
-fn follow_compositor(ink: &WebviewWindow) {
+fn follow_compositor(ink: &Window) {
     use gtk::prelude::WidgetExt;
     let Some(screen) = ink.gtk_window().ok().and_then(|window| window.screen()) else {
         return;
     };
     let ink = ink.clone();
     screen.connect_composited_changed(move |screen| {
-        if screen.is_composited() {
+        if screen.is_composited() && ink.state::<Core>().marks.lock().unwrap().ink {
             let _ = show_ink(&ink);
         } else {
             let _ = ink.hide();
@@ -848,7 +918,7 @@ fn follow_compositor(ink: &WebviewWindow) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn follow_compositor(_ink: &WebviewWindow) {}
+fn follow_compositor(_ink: &Window) {}
 
 /// macOS window levels: the Dock draws at 20, so the ink must sit higher to mark a Dock icon.
 const DOCK_LEVEL: isize = 20;
@@ -858,9 +928,9 @@ const INK_LEVEL: isize = 25;
 const POP_UP_MENU_LEVEL: isize = 101;
 const _: () = assert!(INK_LEVEL > DOCK_LEVEL && INK_LEVEL < POP_UP_MENU_LEVEL);
 
-/// Raises the ink window above the Dock, so a guide circle around a Dock icon is not hidden under it.
+/// Raises the ink and the edge strips above the Dock, so a guide circle around a Dock icon is not hidden under it.
 #[cfg(target_os = "macos")]
-fn above_the_dock(window: &WebviewWindow) {
+fn above_the_dock(window: &Window) {
     let Ok(ns_window) = window.ns_window() else { return };
     let ns_window = ns_window.cast::<objc2::runtime::AnyObject>();
     if ns_window.is_null() {
@@ -873,7 +943,7 @@ fn above_the_dock(window: &WebviewWindow) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn above_the_dock(_window: &WebviewWindow) {}
+fn above_the_dock(_window: &Window) {}
 
 /// Matches `--radius` in glass.css, so the window's edge and the CSS border share one curve.
 #[cfg(target_os = "macos")]
@@ -1259,6 +1329,7 @@ pub fn run() {
             std::thread::spawn(move || queue.iter().for_each(|line| worker.send(&line)));
             let spot_file = SpotFile::new(config.join("bar-spot.json"));
             let (nudge, nudges) = mpsc::channel::<()>();
+            app.manage(crate::voice::Voice::default());
             app.manage(Core {
                 agent,
                 commands: Mutex::new(commands),
@@ -1288,6 +1359,7 @@ pub fn run() {
                 mcp_file: std::env::var_os("OPENSKYDIVE_MCP_FILE")
                     .map(PathBuf::from)
                     .unwrap_or(data.join("mcp.json")),
+                marks: Mutex::new(Marks::default()),
             });
             build_overlay_windows(&handle)?;
             build_tray(&handle)?;
@@ -1327,6 +1399,7 @@ pub fn run() {
             reset_permission,
             close_welcome,
             forward_state,
+            set_marks,
             mascot_clicked,
             get_settings,
             save_settings,
@@ -1344,6 +1417,9 @@ pub fn run() {
             open_settings,
             update_status,
             open_update,
+            crate::voice::voice_status,
+            crate::voice::voice_start,
+            crate::voice::voice_stop,
         ])
         .run(context)
         .expect("openSkydive failed to start");

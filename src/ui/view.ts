@@ -609,6 +609,7 @@ class Panel {
     emit: Emit,
     private readonly voice: boolean,
     private readonly seeing: Seeing,
+    voiceWhy?: string,
   ) {
     this.dot = el("span", { class: "dot" });
     this.status = el("span", { class: "status", "data-part": "status" });
@@ -635,7 +636,7 @@ class Panel {
     if (voice) this.hinted.push([this.mic, "mic"]);
     else {
       this.mic.disabled = true;
-      this.mic.title = VOICE_UNAVAILABLE;
+      this.mic.title = voiceWhy ?? VOICE_UNAVAILABLE;
     }
     this.run = el("button", { type: "button", class: "btn primary" }, ["Run"]);
     this.run.addEventListener("click", () => emit({ type: "submit", text: this.input.value }));
@@ -956,7 +957,7 @@ class Panel {
 
 /**
  * Draws the overlay for a state. All behaviour lives in the reducer; this only shows it. `keys` is read on every draw;
- * `voice` says whether speech recognition exists here, and without it the mic is greyed out.
+ * `voice` says whether speech recognition exists here, and without it the mic is greyed out; `voiceWhy` says why.
  */
 export function createView(
   root: HTMLElement,
@@ -964,6 +965,7 @@ export function createView(
   keys: () => KeyLabels,
   voice: boolean,
   seeing: Seeing = PAGE_SEEING,
+  voiceWhy?: string,
 ): Show {
   let pill: Pill | null = null;
   let panel: Panel | null = null;
@@ -978,7 +980,7 @@ export function createView(
       return;
     }
     if (state.phase === "prompt" || state.view === "panel") {
-      panel ??= new Panel(emit, voice, seeing);
+      panel ??= new Panel(emit, voice, seeing, voiceWhy);
       if (root.firstChild !== panel.node) root.replaceChildren(panel.node);
       panel.update(state, keys());
       if (state.focused && !focused) panel.focus();

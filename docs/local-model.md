@@ -125,6 +125,7 @@ bridge's log says it when the agent starts.
 | `OPENSKYDIVE_LOCATE_BACKEND=mlx\|torch` | Use this backend (default: MLX where it can run, else PyTorch). |
 | `OPENSKYDIVE_LOCATE_WEIGHTS=<folder>` | Read the files from this folder instead of the cache. They must be the pinned ones. |
 | `OPENSKYDIVE_LOCATE_PRELOAD=1` | Load the model in the background when the agent starts. Off by default: the model then loads at the first `locate` call, which takes several seconds. |
+| `OPENSKYDIVE_MODEL_TIMING=1` | For measuring only (MLX): each look's time is split into the wait for the model's thread and its stages (`model_parts` in the run log: `queue`, `prep`, `vision`, `language`, `head`). It forces MLX's work at each stage, so a look may take a little longer. Off by default: nothing is timed or forced. |
 | `OPENSKYDIVE_LOCATE_DEVICE=cuda\|cuda:N\|mps\|cpu` | PyTorch only. Default: CUDA, then MPS, the first that is there; the CPU only when named (`cpu`), since a frame takes seconds there. A named device that is not there makes `locate` unavailable. |
 | `OPENSKYDIVE_LOCATE_DTYPE=float32\|float16\|bfloat16` | PyTorch only. Default: bfloat16 on CUDA cards that support it, else float16; float16 on MPS; float32 on the CPU. |
 | `OPENSKYDIVE_LOCATE_THREADS=<n>` | PyTorch only: at most this many CPU threads. |
@@ -213,7 +214,9 @@ Every click of either mode goes through the bridge with the agreement: it is not
 but Private mode, the mode, a pause and your hands still apply. Its clicks are the agent's own input,
 so they do not pause the run, and it never brings an app to the front itself (the first click does,
 as the question says). The run log keeps the number of clicks, why it stopped and each cycle's times
-(for a picture without a target, a reason code such as `text_on_block`); not the target's words (only
+(for a picture without a target, a reason code such as `text_on_block`); in the area mode each cycle is
+its own `watch_cycle` line, written as the cycle ends, and a call stopped from outside (a new
+instruction, the app closing) still writes what it did, as `stopped`; not the target's words (only
 their length), never the window's text, and never the question's picture.
 
 ### How to stop it

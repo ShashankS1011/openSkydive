@@ -12,6 +12,7 @@ Its ``region`` (the area mode) is offered only where the app in front can be rea
 mode must stop when another app comes to the front, and cannot run without it.
 """
 
+import asyncio
 import logging
 import sys
 from types import SimpleNamespace
@@ -30,6 +31,17 @@ from .watch_click import Clicked, TextFrames, WatchAndClick, input_watch
 from .window_frames import DeliveredFrames
 
 log = logging.getLogger(__name__)
+
+# The run log's line for each of the area mode's cycles, written as it ends (watch_area.cycle_line).
+CYCLE_EVENT = "watch_cycle"
+
+
+def logged(record: dict) -> dict:
+    """watch_and_click's run log line: the area mode's cycles are each on their own line already, so here only
+    how many there were; the control mode's go here as before."""
+    if record.get("mode") == "area" and isinstance(record.get("cycles"), list):
+        return {**record, "cycles": len(record["cycles"])}
+    return record
 
 
 class LocateTool(Tool):
@@ -64,12 +76,24 @@ class WatchAndClickTool(Tool):
         )
         self._loop = loop
         self._record = record
+        self._region = region
 
     async def invoke(self, inputs, **kwargs):
-        done = await self._loop(inputs)
+        try:
+            done = await self._loop(inputs)
+        except asyncio.CancelledError:
+            # Stopped from outside (a new instruction, the app closing): what it did so far still goes to the run log.
+            partial = getattr(self._loop, "partial", lambda: None)()
+            if partial is not None:
+                partial.setdefault("ended", "stopped")
+                self._record(watch_click.Clicked("", partial.get("clicks", 0), partial["ended"], partial))
+            raise
         self._record(done)
         ran = done.ended not in ("invalid", "unsafe", "refused")
-        return ToolOutput(success=ran, data={"content": done.text}, error=None if ran else done.text)
+        text = done.text
+        if self._region and done.ended == "changed":
+            text += watch_click.MOVED_HINT  # the control mode stopped on a target that moved: the area mode follows it
+        return ToolOutput(success=ran, data={"content": text}, error=None if ran else text)
 
     async def stream(self, inputs, **kwargs):
         yield await self.invoke(inputs, **kwargs)
@@ -144,12 +168,12 @@ def local_tools(env: Mapping[str, str], call: Callable[[str, dict], Any], author
     loop = WatchAndClick(TextFrames(call, look or authorize), backend, reported(step), authorize, watch=watch, holds=holds,
                          min_score=min_score(env), front=front, revoke=revoke or (lambda agreement: None),
                          user_moved=user_moved, desk=desk, hands_busy=hands_busy, hands_free=hands_free,
-                         frames=area_frames())
+                         frames=area_frames(), on_cycle=lambda line: record(CYCLE_EVENT, line))
     region = front is not None and desk is not None
     if front is None:
         log.info("watch_and_click is offered without `region`: the app in front cannot be read here")
     elif desk is None:
         log.info("watch_and_click is offered without `region`: the pointer and input by kind cannot be read here")
     _, _, section = watch_click.offered(region)
-    tools.append(WatchAndClickTool(loop, lambda done: record(watch_click.TOOL, done.record), region=region))
+    tools.append(WatchAndClickTool(loop, lambda done: record(watch_click.TOOL, logged(done.record)), region=region))
     return tools, prompt + section

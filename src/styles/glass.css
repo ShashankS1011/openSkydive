@@ -331,22 +331,8 @@ body {
   height: 100vh;
   pointer-events: none;
 }
-[data-view="ink"] #root { position: fixed; inset: 0; transition: box-shadow 300ms ease; }
-/* A bold edge you notice from the corner of your eye: a solid band and a wide, breathing glow. */
-[data-view="ink"] #root[data-ring="blue"] {
-  box-shadow: inset 0 0 0 5px rgba(80, 170, 255, 0.95), inset 0 0 70px 14px rgba(80, 170, 255, 0.55);
-  animation: glow 2.4s ease-in-out infinite;
-}
-[data-view="ink"] #root[data-ring="amber"] {
-  box-shadow: inset 0 0 0 5px rgba(255, 176, 50, 0.95), inset 0 0 70px 14px rgba(255, 176, 50, 0.55);
-  animation: glow 1.2s ease-in-out infinite;
-}
-/* A dry run touches nothing: the same glow, with a dashed edge instead of a solid one. */
-[data-view="ink"] #root[data-ring="blue"][data-dry="true"] {
-  box-shadow: inset 0 0 70px 14px rgba(80, 170, 255, 0.45);
-  outline: 5px dashed rgba(80, 170, 255, 0.95);
-  outline-offset: -5px;
-}
+[data-view="ink"] #root { position: fixed; inset: 0; }
+/* The edge ring while the agent acts is not drawn here: four thin native windows draw it (src-tauri/src/ring.rs). */
 
 .ink {
   position: absolute;
@@ -487,4 +473,3 @@ body {
 .welcome .key-row input { flex: 1; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid #cfd3da; border-radius: 7px; background: #fff; }
 .welcome kbd { font: inherit; font-weight: 600; padding: 1px 6px; border: 1px solid #cfd3da; border-bottom-width: 2px; border-radius: 5px; background: #fff; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes glow { 50% { opacity: 0.6; } }

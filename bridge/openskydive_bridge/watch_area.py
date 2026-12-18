@@ -60,6 +60,7 @@ import asyncio
 import base64
 import dataclasses
 import json
+import logging
 import time
 from io import BytesIO
 from dataclasses import dataclass, field
@@ -77,6 +78,8 @@ from .pixels import Unreadable, decode
 from .region_guard import Grid, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 from .same_control import buttons_corner, quoted, seen, touches
 from .window_frames import Frame, app_of, unusable, window_of
+
+log = logging.getLogger(__name__)
 
 MAX_AREA_SHARE = 0.60  # of the window: an outer limit, not what keeps a click safe
 MAX_SIDE_SHARE = 0.90
@@ -309,12 +312,31 @@ def placed(area: tuple[int, int, int, int], content: tuple[int, int]) -> str:
             f"{where} of the window, about {share:.0%} of it")
 
 
+# A cycle's words that are codes the bridge chose (never screen text); every other value it keeps is a number.
+CYCLE_CODES = ("source", "miss", "front_from", "result", "error")
+
+
+def cycle_line(n: int, cycle: dict) -> dict:
+    """What the run log gets of one cycle, as it ends: its number, its numbers and timings, and the codes above.
+    Anything else is left out, so no window text can reach the log through a cycle."""
+    line: dict = {"n": n}
+    for key, value in cycle.items():
+        if isinstance(value, bool) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+            line[key] = value
+        elif key in ("at", "model_parts") and isinstance(value, dict):
+            line[key] = {k: v for k, v in value.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        elif key in CYCLE_CODES and isinstance(value, str) and len(value) <= 40:
+            line[key] = value
+    return line
+
+
 class AreaClicker:
     def __init__(self, read: Read, backend: Backend, step: Call, authorize: Authorize, *, watch, holds, front,
                  revoke, user_moved=None, run=asyncio.to_thread, clock=time.monotonic, sleep=asyncio.sleep,
                  preview=None, system=None, scrub=None, desk=None, hands_busy=None, hands_free=None,
-                 frames: Opener | None = None):
-        """``desk``: the input by kind (``desk_input``); ``hands_busy(agreement, seconds)`` asks the app to step its
+                 frames: Opener | None = None, on_cycle: Callable[[dict], None] | None = None):
+        """``on_cycle``: given each cycle's ``cycle_line`` as soon as the cycle is over, so the run log has it even
+        when the loop never returns (the app closed). ``desk``: the input by kind (``desk_input``); ``hands_busy(agreement, seconds)`` asks the app to step its
         bar aside (None once it has, else why not), ``hands_free(agreement)`` says it is over. Without them the
         area mode does not run. ``frames``: opens the window's frame source (``frame_source.Opener``, which may
         block) or says why there is none; without it every picture is a driver read."""
@@ -334,6 +356,9 @@ class AreaClicker:
         self._preview = preview  # (frame, area, point, block) -> a picture for the question, or None
         self._scrub = scrub if scrub is not None else sent_scrub()  # what the question's text goes through as sent
         self._desk = desk
+        self._on_cycle = on_cycle
+        self._told = 0  # cycles of the current call given to on_cycle
+        self.last_record: dict | None = None  # the current or last call's record, also while it runs
         self._hands_busy = hands_busy
         self._hands_free = hands_free
         self._frames = frames
@@ -342,6 +367,7 @@ class AreaClicker:
                        title: str) -> Done:
         record: dict = {"mode": "area", "target_len": len(target), "max_seconds": seconds, "max_clicks": most,
                         "cycles": []}
+        self.last_record, self._told = record, 0
         if self._front is None or self._front() is None:
             record.update(clicks=0, ended="unsafe")
             return Done("Not run: the app in front cannot be read here, so the area mode could not stop when another "
@@ -485,6 +511,7 @@ class AreaClicker:
                 if stop is not None:
                     ended, detail = stop
                     break
+                self._tell(record)  # the cycles before this one are over
                 cycle: dict = {}
                 record["cycles"].append(cycle)
                 begun = self._clock()
@@ -684,6 +711,7 @@ class AreaClicker:
             record.update(clicks=clicks, ended="stopped", seconds=round(self._clock() - started, 3))
             raise
         finally:
+            self._tell(record)
             self._drop_check(check)
             if source is not None:
                 self._close_source(source)
@@ -696,6 +724,18 @@ class AreaClicker:
             record["read_to_click_ms"] = sorted(ages)
         text = f"Clicked {quoted(target)} {clicks} times in {elapsed:.1f} s inside the area; stopped: {WHY[ended]}"
         return Done(text + (f" ({detail})." if detail else "."), clicks, ended, record)
+
+    def _tell(self, record: dict) -> None:
+        """Gives on_cycle the cycles that are over and it has not had; a failing on_cycle never stops the loop."""
+        if self._on_cycle is None:
+            return
+        cycles = record["cycles"]
+        while self._told < len(cycles):
+            self._told += 1
+            try:
+                self._on_cycle(cycle_line(self._told, cycles[self._told - 1]))
+            except Exception as error:  # noqa: BLE001 - the log is a record, not part of the loop
+                log.info("a cycle could not be logged: %s", type(error).__name__)
 
     def _check_late(self, check, started: float) -> bool:
         """Whether the background driver read in flight is past ``CHECK_DEADLINE``."""
