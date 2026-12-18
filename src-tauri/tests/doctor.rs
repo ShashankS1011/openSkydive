@@ -151,11 +151,11 @@ fn a_healthy_json_report_says_so() {
 
 #[test]
 fn every_json_check_has_a_stable_name_scripts_can_match_on() {
-    let facts = Facts {
+    let with_ping = Facts {
         ping_asked: true,
         ..facts()
     };
-    let (text, _) = json_report(&lines(&facts));
+    let (text, _) = json_report(&lines(&with_ping));
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     let names: Vec<&str> = parsed["checks"]
         .as_array()
