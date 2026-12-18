@@ -25,6 +25,7 @@ import time
 
 from . import screen_stream
 from .frame_source import Shot
+from .window_frames import app_of
 
 SIZE_SLACK = 2  # px a frame may differ from the window picture's size each way (rounding); more: not the window
 # s taken off a frame's arrival for its time: ScreenCaptureKit's delivery before the helper got it, which it does not
@@ -38,18 +39,6 @@ CONFIRM_GAP = 0.1
 # asks the system itself (``foreground``), as without a stream. The helper reads Launch Services anew every 10 ms
 # (the source lsappinfo reads); the per-click lsappinfo read it replaces took ~14 ms on the desktop.
 FRONT_GAP = 0.05
-# The driver's own lines (plan_steps): its header ``App: "X".`` alone on a line, or its window line
-# ``Window 0: "Title", App: "X"`` (plain in older drivers), at a line's start: text the window shows (its recognised
-# lines are in the same caption, quoted inside a list) is not read for it.
-_APP = re.compile(r'(?m)^(?:App: "([^"\n]+)"\.?$|Window \d+(?:: ".*")?, App: (?:"([^"\n]+)"|([^\n",]+)))')
-
-
-def app_of(caption: str) -> str | None:
-    """The app a driver picture is of, as its caption's window line names it (``Window 0: "Title", App: "X"``)."""
-    found = _APP.search(caption or "")
-    return next(name for name in found.groups() if name).strip() if found else None
-
-
 def match_window(windows: list[dict], app: str, title: str, content: tuple[int, int]) -> tuple[dict, float] | str:
     """The one normal on-screen window of ``app`` with ``title`` whose size gives the driver's picture ``content``
     (at the scale the driver shrinks large windows by), and that scale; or why there is not exactly one.

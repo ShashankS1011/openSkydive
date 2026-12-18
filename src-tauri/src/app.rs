@@ -547,12 +547,15 @@ fn platform() -> &'static str {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewEntry {
     request: String,
     mode: String,
     outcome: String,
     summary: String,
     steps: u32,
+    #[serde(default)]
+    duration_ms: Option<u64>,
 }
 
 #[tauri::command]
@@ -568,6 +571,7 @@ fn record_history(core: tauri::State<'_, Core>, entry: NewEntry) {
         outcome: entry.outcome,
         summary: entry.summary,
         steps: entry.steps,
+        duration_ms: entry.duration_ms,
     };
     let _ = core.history.append(&entry);
 }
@@ -763,12 +767,75 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     above_the_dock(&ink);
-    ink.set_ignore_cursor_events(true)?;
-    ink.show()?;
-    // Placed once it is up: at this level, showing it moves it off the top of the screen.
-    cover_screen(&ink);
+    keep_click_through(&ink);
+    follow_compositor(&ink);
+    if see_through(&ink) {
+        show_ink(&ink)?;
+    }
     Ok(())
 }
+
+fn show_ink(ink: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    ink.set_ignore_cursor_events(true)?;
+    ink.show()?;
+    // Shown first on Linux: tao panics on click-through for a window that is not shown yet (tao#1409).
+    #[cfg(target_os = "linux")]
+    ink.set_ignore_cursor_events(true)?;
+    // Placed once it is up: at this level, showing it moves it off the top of the screen.
+    cover_screen(ink);
+    Ok(())
+}
+
+/// Openbox reads a click-through shape only when it changes after the window manager takes the window, which is
+/// after `show` returns, so its frame would catch every click: set the shape again on the resize that follows.
+#[cfg(target_os = "linux")]
+fn keep_click_through(ink: &WebviewWindow) {
+    let again = ink.clone();
+    ink.on_window_event(move |event| {
+        if let tauri::WindowEvent::Resized(_) = event {
+            if again.is_visible().unwrap_or(false) {
+                let _ = again.set_ignore_cursor_events(true);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn keep_click_through(_ink: &WebviewWindow) {}
+
+/// Without a compositor, X draws the see-through ink as a black screen over everything, so it stays hidden there.
+#[cfg(target_os = "linux")]
+fn see_through(ink: &WebviewWindow) -> bool {
+    use gtk::prelude::WidgetExt;
+    ink.gtk_window()
+        .is_ok_and(|window| window.screen().is_some_and(|screen| screen.is_composited()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn see_through(_ink: &WebviewWindow) -> bool {
+    true
+}
+
+/// The compositor can stop or start while the app runs: the ink hides with it and comes back with it.
+#[cfg(target_os = "linux")]
+fn follow_compositor(ink: &WebviewWindow) {
+    use gtk::prelude::WidgetExt;
+    let Some(screen) = ink.gtk_window().ok().and_then(|window| window.screen()) else {
+        return;
+    };
+    let ink = ink.clone();
+    screen.connect_composited_changed(move |screen| {
+        if screen.is_composited() {
+            let _ = show_ink(&ink);
+        } else {
+            let _ = ink.hide();
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn follow_compositor(_ink: &WebviewWindow) {}
 
 /// macOS window levels: the Dock draws at 20, so the ink must sit higher to mark a Dock icon.
 const DOCK_LEVEL: isize = 20;
@@ -1075,6 +1142,12 @@ fn shortcut_fired(app: &AppHandle, action: &str) {
 fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match crate::mcp_mode::arguments(&command_line) {
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_asked(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config());
+        }
+        Some(Ok(arguments)) if crate::mcp_mode::print_config_with_other_arguments(&arguments) => {
+            std::process::exit(crate::mcp_mode::print_config_usage_error());
+        }
         Some(Ok(arguments)) => {
             let resources = tauri::utils::platform::resource_dir(package, &tauri::Env::default());
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
@@ -1090,9 +1163,9 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
 /// Checks the setup and exits instead of starting the app when the command line starts with `--doctor`.
 fn check_setup_if_asked(context: &tauri::Context) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let ping = match crate::doctor::ping_asked(&command_line) {
+    let asked = match crate::doctor::options(&command_line) {
         None => return,
-        Some(Ok(ping)) => ping,
+        Some(Ok(asked)) => asked,
         Some(Err(message)) => {
             eprintln!("openSkydive --doctor: {message}");
             std::process::exit(2);
@@ -1104,7 +1177,7 @@ fn check_setup_if_asked(context: &tauri::Context) {
     let (config, _) = crate::dev_home::folders(home.as_deref(), platform.clone(), platform);
     let settings = FileStore::new(config.join("settings.json")).load();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
-    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, ping));
+    std::process::exit(crate::doctor::check(&bridge_dir(resources.ok()), &settings.model, asked));
 }
 
 pub fn run() {

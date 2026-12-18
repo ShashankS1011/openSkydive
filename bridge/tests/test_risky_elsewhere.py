@@ -66,6 +66,37 @@ def test_a_risky_title_in_russian_asks(title):
 
 
 @pytest.mark.parametrize("title", [
+    "Verzend het formulier", "Verstuur de e-mail", "Het formulier indienen", "Verwijder de oude concepten",
+    "Wis de geschiedenis", "De prullenbak leegmaken", "Betaal nu", "Betaling afronden", "Koop een kaartje",
+    "Aankoop bevestigen", "Bestel de boodschappen", "Bestelling plaatsen", "Publiceer het bericht",
+    "Publicatie starten", "Geld overboeken", "VERZEND HET FORMULIER",
+])
+def test_a_risky_title_in_dutch_asks(title):
+    assert needs_confirmation(title, CLICK_5)
+
+
+@pytest.mark.parametrize("title", [
+    # "indien" is also "if", "delen" also "divide", "plaatsen" also "place"; joined words other than
+    # "...knop" and plural nouns for a list that is only opened do not ask
+    "Indien nodig, open de instellingen", "Deel het getal door twee", "Plaats het venster links",
+    "Toon de verzendkosten", "Open de map Verzonden", "Open Bestellingen", "Bekijk de betalingen",
+    "Controleer of het scherm 84 toont", "Lees het bericht",
+])
+def test_an_ordinary_dutch_title_does_not(title):
+    assert not needs_confirmation(title, CLICK_5)
+
+
+def test_a_dutch_button_s_label_asks_with_a_title_that_names_nothing():
+    tree = ("Tree: full\n0 standard window Formulier\n\t4 text field Naam\n\t5 button Verzenden\n"
+            "\t6 button VERWIJDER\n\t7 button Bevestigen\n\t8 button Annuleren\n\t9 button Verwijderknop\n"
+            "\t10 button Akkoord\n\t11 button Verzendkosten\n\t12 text field Verzenden\n")
+    for number in (5, 6, 7, 9, 10):
+        assert asks(tree, number, "Klik op de knop"), number
+    for number in (4, 8, 11, 12):
+        assert not asks(tree, number, "Klik op de knop"), number
+
+
+@pytest.mark.parametrize("title", [
     "Rellena nombre, fruta y estrella", "Lee el formulario", "按 7", "Press 7",
     # (review 6, item 4) "confirm" said for "check", and words that only look like a risky one
     "Confirm the display shows 84", "結果を確認する", "确认显示 84", "Zahlen eingeben", "删除线",

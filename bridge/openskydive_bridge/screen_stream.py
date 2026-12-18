@@ -48,6 +48,7 @@ import secrets
 import select
 import struct
 import subprocess
+import shutil
 import sys
 import time
 from dataclasses import dataclass
@@ -81,8 +82,9 @@ _SLICE = 0.25  # the longest wait_newer blocks before it looks whether the strea
 APP = "OpenSkydiveScreenStream.app"
 EXE = "openskydive-screen-stream"
 ENV = "OPENSKYDIVE_SCREEN_STREAM"
+IDENTIFIER = "dev.thinkflowlab.openskydive.capture"  # scripts/build-screen-stream.sh signs the helper with it
 _REPO = Path(__file__).resolve().parents[2]
-DEFAULT_HELPER = _REPO / "build" / "native" / APP / "Contents" / "MacOS" / EXE
+DEFAULT_HELPER = _REPO / "build" / "native" / APP / "Contents" / "MacOS" / EXE  # a checkout's build-screen-stream.sh
 
 
 def now_ns() -> int:
@@ -91,15 +93,149 @@ def now_ns() -> int:
     return time.clock_gettime_ns(clock)
 
 
+def bundled_helper(module_file: Path | str = __file__) -> Path | None:
+    """Where the installed app keeps the helper: ``openSkydive.app/Contents/Helpers`` (build-dmg.sh puts it there;
+    the bridge is ``Contents/Resources/bridge``). None when this bridge is not inside an app."""
+    contents = Path(module_file).resolve().parents[3]
+    if contents.name != "Contents" or contents.parent.suffix != ".app":
+        return None
+    return contents / "Helpers" / APP / "Contents" / "MacOS" / EXE
+
+
+# Where the installed app runs the helper from. Inside openSkydive.app macOS counts the helper as part of the app for
+# Screen Recording (desktop, 2026-12-17: refused there, the same bundle granted at once outside it), and the app's
+# ad-hoc signature changes with every build; a copy of its own keeps its fixed identifier's grant across updates.
+SUPPORT = Path.home() / "Library" / "Application Support" / "openSkydive"
+
+
+def support_helper(support: Path | None = None) -> Path:
+    return (support or SUPPORT) / APP / "Contents" / "MacOS" / EXE
+
+
 def helper_path() -> Path:
-    return Path(os.environ.get(ENV) or DEFAULT_HELPER)
+    """The helper to run: ``OPENSKYDIVE_SCREEN_STREAM``, else (in the app) its copy in Application Support, else a
+    checkout's build."""
+    if os.environ.get(ENV):
+        return Path(os.environ[ENV])
+    return support_helper() if bundled_helper() is not None else DEFAULT_HELPER
+
+
+def _bundle_of(executable: Path) -> Path:
+    return executable.parents[2]  # <name>.app/Contents/MacOS/<exe>
+
+
+def _same_tree(a: Path, b: Path) -> bool:
+    """Whether two bundles hold the same files with the same bytes, and the same links to the same targets."""
+    def entries(root: Path) -> dict[str, Path]:
+        return {str(f.relative_to(root)): f for f in root.rglob("*") if f.is_symlink() or f.is_file()}
+
+    def same(x: Path, y: Path) -> bool:
+        if x.is_symlink() or y.is_symlink():
+            return x.is_symlink() and y.is_symlink() and os.readlink(x) == os.readlink(y)
+        return x.read_bytes() == y.read_bytes()
+
+    left, right = entries(a), entries(b)
+    return left.keys() == right.keys() and all(same(left[k], right[k]) for k in left)
+
+
+def _process_paths() -> list[str]:
+    """The executable path of every process this user can see (macOS libproc; empty elsewhere)."""
+    if sys.platform != "darwin":
+        return []
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    count = lib.proc_listallpids(None, 0)
+    pids = (ctypes.c_int * (count * 2))()
+    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    path = ctypes.create_string_buffer(4096)
+    found = []
+    for pid in pids[:max(count, 0)]:
+        if lib.proc_pidpath(pid, path, len(path)) > 0:
+            found.append(path.value.decode(errors="replace"))
+    return found
+
+
+def _running(executable: Path, paths=_process_paths) -> bool:
+    """Whether a process runs this very executable (its path, not a command line that mentions it)."""
+    wanted = os.path.realpath(executable)
+    return any(os.path.realpath(found) == wanted for found in paths())
+
+
+def _verify(bundle: Path) -> str | None:
+    """Why the bundle is not the helper (an intact signature with exactly the fixed identifier), or None."""
+    check = subprocess.run(
+        ["codesign", "--verify", "--strict", f"-R=identifier \"{IDENTIFIER}\"", str(bundle)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if check.returncode:
+        return f"its signature does not verify as {IDENTIFIER}: {check.stderr.strip()[:200]}"
+    return None
+
+
+def _ditto(src: Path, dst: Path) -> None:
+    """Copy a bundle without the quarantine attribute (or any other extended attribute)."""
+    subprocess.run(["ditto", "--noqtn", str(src), str(dst)], check=True, capture_output=True, timeout=30)
+    subprocess.run(["xattr", "-cr", str(dst)], capture_output=True, timeout=30)
+
+
+def install_helper(source: Path, target: Path, running=_running, verify=_verify, copy=_ditto) -> str | None:
+    """Make ``target`` (an executable in a bundle) a verified copy of ``source``'s bundle; why not, or None.
+
+    Copied only when the files differ, into a temporary folder first and moved into place. A copy that is
+    running now is not replaced (the next start brings the new one) but is checked like a new one; nothing is
+    used that does not verify, and no temporary or old folder is left behind, whatever fails.
+    """
+    src, dst = _bundle_of(source), _bundle_of(target)
+    if dst.exists() and _same_tree(src, dst):
+        return None
+    if dst.exists() and running(target):
+        why = verify(dst)
+        return f"the screen stream helper at {dst} cannot be used: {why}" if why else None
+    parent = dst.parent
+    tmp = parent / f".{dst.name}.{os.getpid()}.{secrets.token_hex(3)}"
+    old = parent / f".{dst.name}.old.{secrets.token_hex(3)}"
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        copy(src, tmp)
+        why = verify(tmp)
+        if why:
+            return f"the screen stream helper copied to {dst} cannot be used: {why}"
+        if dst.exists():
+            os.rename(dst, old)
+        try:
+            os.rename(tmp, dst)
+        except OSError:
+            if old.exists() and not dst.exists():
+                os.rename(old, dst)
+            if not (dst.exists() and _same_tree(src, dst)):  # not another start that copied the same at once
+                raise
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"could not copy the screen stream helper to {dst}: {error}"
+    finally:
+        for leftover in (tmp, old):
+            if leftover.is_symlink() or leftover.is_file():
+                leftover.unlink(missing_ok=True)
+            elif leftover.exists():
+                shutil.rmtree(leftover, ignore_errors=True)
+    return None
 
 
 def offered(system: str | None = None, helper: Path | None = None) -> str | None:
-    """Why the stream cannot be used here, or None when it can (macOS with the helper built)."""
+    """Why the stream cannot be used here, or None when it can (macOS with the helper built).
+
+    In the installed app this also brings the helper's copy in Application Support up to date (``install_helper``).
+    """
     if (system or sys.platform) != "darwin":
         return "the screen stream is offered on macOS only"
     path = helper or helper_path()
+    bundled = bundled_helper()
+    if helper is None and not os.environ.get(ENV) and bundled is not None:
+        if not os.access(bundled, os.X_OK):
+            return f"the app's screen stream helper is missing ({bundled})"
+        why = install_helper(bundled, path)
+        if why:
+            return why
     if not os.access(path, os.X_OK):
         return f"the screen stream helper is not built ({path}); run scripts/build-screen-stream.sh"
     return None
@@ -336,6 +472,7 @@ class ScreenStream:
                  start_timeout: float = 10.0, extra_args: list[str] | None = None, front_own: str | None = None):
         if region is None and window_id is None and synthetic is None:
             raise ValueError("give a region, a window, or both")
+        self._explicit = helper is not None
         self._helper = Path(helper) if helper is not None else helper_path()
         args = [str(self._helper), "--fps", str(int(fps)), "--slots", str(int(slots))]
         if region is not None:
@@ -366,7 +503,7 @@ class ScreenStream:
         if self._synthetic:  # the helper's own test source, or a stand-in helper in tests: any POSIX system
             reason = None if os.access(self._helper, os.X_OK) else f"no screen stream helper at {self._helper}"
         else:
-            reason = offered(helper=self._helper)
+            reason = offered(helper=self._helper if self._explicit else None)  # in the app: copies the helper out
         if reason:
             raise ScreenStreamUnavailable(reason)
         shm = _shm()

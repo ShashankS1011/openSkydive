@@ -505,7 +505,7 @@ async def real(args) -> dict:
         from click_bench import pointer_driver
 
         connection = await pointer_driver(args.pointer == "on")
-    window = None
+    window = result = None
     try:
         call = connection.call
         await common.none_titled(call, title)
@@ -546,11 +546,20 @@ async def real(args) -> dict:
         else:
             out = await lower_run(call, app, region, backend, seconds, args.read, args.pad)
         page = await wait_result(server, 8)
-        return {**meta, "page": page_numbers(page), "page_raw": page, "loop": out}
+        result = {**meta, "page": page_numbers(page), "page_raw": page, "loop": out}
+        return result
     finally:
         if window:
             window.close()
-        await connection.close()
+        try:
+            await connection.close()
+        except Exception as error:  # noqa: BLE001
+            # The driver's connection can end while it is being closed (seen with an ffmpeg screen recording
+            # running, 12-17): the run and the page's result are already in hand, so they are kept and the
+            # close error is recorded beside them, instead of losing the run to the exception.
+            if result is None:
+                raise
+            result["driver_close_error"] = f"{type(error).__name__}: {error}; cause: {error.__cause__!r}"
         server.close()
 
 

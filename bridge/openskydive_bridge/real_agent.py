@@ -36,8 +36,8 @@ def _ignore(kind: str, data: dict[str, Any]) -> None:
     """No run is listening."""
 
 
-async def _refuse(title: str, code: str) -> str | None:
-    """No run is in charge, so nothing may be done."""
+async def _refuse(title: str, code: str, **options: Any) -> str | None:
+    """No run is in charge, so nothing may be done, whatever the call asks with (the Authorizer's options)."""
     return NO_RUN
 
 

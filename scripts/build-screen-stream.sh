@@ -35,5 +35,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - --identifier "$ID" -r="designated => identifier \"$ID\"" "$APP"
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  # A real identity: hardened runtime (ScreenCaptureKit needs no entitlement) and the default designated
+  # requirement (identifier and team). A grant given to an ad-hoc build is asked for once more.
+  codesign --force --sign "$APPLE_SIGNING_IDENTITY" --identifier "$ID" --options runtime --timestamp "$APP"
+else
+  codesign --force --sign - --identifier "$ID" -r="designated => identifier \"$ID\"" "$APP"
+fi
 echo "$APP/Contents/MacOS/$EXE"

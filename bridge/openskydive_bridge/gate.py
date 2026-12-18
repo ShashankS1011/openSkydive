@@ -26,11 +26,14 @@ _RISKY = re.compile(
 )
 # The same in the languages a request or an app's own labels are most often in, since the model may write
 # a title in the request's language and a button's label is in the app's (desktop 12-16: a Spanish form
-# task's "Envía el formulario" ran unasked). Spanish, French, German, Portuguese, Italian, Russian, and
-# Hindi below (its own patterns: Devanagari needs different word boundaries). Read in
+# task's "Envía el formulario" ran unasked). Spanish, French, German, Portuguese, Italian, Russian, Dutch,
+# and Hindi below (its own patterns: Devanagari needs different word boundaries). Read in
 # the title, the code and an element's label (see risky_element). German "zahlen" alone is not here: it is
 # also the noun "numbers" ("Zahlen eingeben"); "bezahlen" is. Russian "перевести" and "перевод" are not
-# here: they also mean "translate" ("Перевести текст на английский").
+# here: they also mean "translate" ("Перевести текст на английский"). Dutch "indien" alone is not here: it
+# also means "if" ("Indien nodig"); "indienen" is. Dutch "delen" (share/divide) and "plaatsen" (place) are
+# not here either. A Dutch compound ending in "knop" (button) counts ("Verwijderknop"), but other joined
+# words do not ("verzendkosten", shipping costs).
 _RISKY_ELSEWHERE = re.compile(
     r"\b(?:env[ií](?:ar|a|e|o|as|ad|en)|mand(?:ar|a|e)|pag(?:ar|a|ue|o)|elimin(?:ar|a|e)|borr(?:ar|a|e)"
     r"|compr(?:ar|a|e)|transferir|transfiere|public(?:ar|a|ue)"
@@ -45,7 +48,11 @@ _RISKY_ELSEWHERE = re.compile(
     r"|стереть|сотри(?:те)?|убрать|убери(?:те)?|очист(?:ить|и|ите)|очистк[ау]"
     r"|оплат(?:ить|и|ите|а|у)|оплачива(?:ю|ем|ть)|заплат(?:ить|и|ите)"
     r"|куп(?:ить|и|ите)|покупк[ау]|покупа(?:ю|ем|ть)|заказать|закажи(?:те)?"
-    r"|опубликовать|опубликуй(?:те)?|публикаци[яю]|публику(?:ю|ем)|публиковать)\b",
+    r"|опубликовать|опубликуй(?:те)?|публикаци[яю]|публику(?:ю|ем)|публиковать"
+    r"|verzend(?:en|knop)?|verstuur(?:knop)?|versturen|indienen|indiening"
+    r"|verwijder(?:en|knop)?|wis(?:sen|knop)?|leegmaken|betaal(?:knop)?|betalen|betaling"
+    r"|koop(?:knop)?|kopen|aankoop|bestel(?:len|knop)?|bestelling"
+    r"|publiceer(?:knop)?|publiceren|publicatie|overboeken|overboeking|overmaken)\b",
     re.IGNORECASE,
 )
 # A shop's checkout button, "place the order", read in the title, the code and at the start of a label.
@@ -63,7 +70,7 @@ _RISKY_CJK = re.compile(
 # these are read only in an element's label.
 _CONFIRM = re.compile(
     r"\b(?:confirm(?:s|ing|ation)?|confirm(?:ar|a|e|er|ez)|valid(?:er|ez)|bestätig(?:en|e)|conferm(?:are|a)"
-    r"|подтверд(?:ить|и|ите))\b",
+    r"|подтверд(?:ить|и|ите)|bevestig(?:en|knop)?|bevestiging|akkoord)\b",
     re.IGNORECASE,
 )
 _CONFIRM_CJK = re.compile("确认|確認|确定|確定|확인")

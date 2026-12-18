@@ -1,0 +1,28 @@
+# Distributions the bundle scripts uninstall where the runtime does not bundle the local model's MLX backend: on
+# Windows and Linux always, on a Mac that is not Apple silicon. They are of the kind left-out-packages.txt holds,
+# for the same reason, and a name is on one of the two lists, never both. On Apple silicon nothing that mlx-vlm
+# requires, directly or through its requirements, is removed: each name here is in that closure, as uv resolves
+# mlx-vlm alone with the macOS runtime's versions (MACOSX_DEPLOYMENT_TARGET=14.0):
+#   uv pip compile bridge/pyproject.toml <computer-use and its [agent] extra> --extra mcp --extra local-mlx
+#     --python-platform aarch64-apple-darwin --python-version 3.12 -o runtime.txt
+#   echo mlx-vlm | uv pip compile - -c runtime.txt --python-platform aarch64-apple-darwin --python-version 3.12
+
+# Local machine-learning models: transformers and what it requires. mlx-vlm loads its processor through it.
+transformers
+kernels
+safetensors
+tomlkit
+
+# mlx-vlm's server; mcp's HTTP transport uses them too. The app runs MCP over stdin and stdout.
+uvicorn
+python_multipart
+websockets
+
+# Command-line frameworks transformers requires. pygments stays: rich's logging handler, which mcp's FastMCP
+# installs, imports it when it logs an exception.
+typer
+shellingham
+annotated_doc
+
+# The C parser cffi needs only to compile bindings; mlx-vlm reaches cffi through cryptography and its audio readers.
+pycparser

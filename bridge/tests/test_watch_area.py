@@ -32,7 +32,7 @@ def cell_middle(c, r):
     return REGION[0] + c * 40 + 20, REGION[1] + r * 40 + 20
 
 
-def board(lit=None, title="Board", dialog=False, cover=False, size=SIZE, side=32, striped=False, lines=(),
+def board(lit=None, title="Board", app="Board", dialog=False, cover=False, size=SIZE, side=32, striped=False, lines=(),
           colour=BLUE):
     """``side``: the lit block's side, centred in its cell; ``striped``: white lines inside the lit block;
     ``lines``: text lines (text, x, y) the text recognition reports there, in the window picture's px."""
@@ -57,7 +57,7 @@ def board(lit=None, title="Board", dialog=False, cover=False, size=SIZE, side=32
         draw.rectangle((120, 150, 400, 380), fill=(255, 255, 255))
     out = BytesIO()
     image.save(out, format="PNG")
-    frame = Frame(out.getvalue(), image.width, image.height, 0.0, caption=f'Window 0: "{title}", App: Board',
+    frame = Frame(out.getvalue(), image.width, image.height, 0.0, caption=f'Window 0: "{title}"' + (f", App: {app}" if app else ""),
                   margins=RULERS)
     elements = [[text, (x - 20) * 2, (y - 6) * 2, 40 * 2, 12 * 2] for text, x, y in lines]
     return frame, {"elements": elements, "source": [width * 2, height * 2]}
@@ -573,6 +573,27 @@ def test_the_question_warns_of_words_in_the_area_without_quoting_them_and_not_of
     assert "(1 line that is more than numbers" in one and "Game over" not in one
 
 
+def test_the_question_names_the_app_by_the_drivers_name_never_by_the_bare_reference():
+    for ref in (0, 7):
+        desk = Desk([{"lit": (2, 3), "app": "Board Game"}], answer="Not run: the user chose Skip.")
+        asyncio.run(loop(desk)({"app": ref, "target": "the lit cell", "max_seconds": 30, "max_clicks": 20,
+                                "region": REGION}))
+        question = asked_about(desk)[0][0]
+        assert question.startswith("Click in Board Game, again and again,"), question
+        assert f"Click in {ref}," not in question
+
+
+def test_without_the_drivers_app_name_the_question_says_this_window_and_never_its_title():
+    # The title is window text the page controls; the question reaches remote clients, window text never does.
+    desk = Desk([{"lit": (2, 3), "app": None, "title": "Score board token ab12cd34"}],
+                answer="Not run: the user chose Skip.")
+    asyncio.run(loop(desk)({"app": 0, "target": "the lit cell", "max_seconds": 30, "max_clicks": 20,
+                            "region": REGION}))
+    question = asked_about(desk)[0][0]
+    assert question.startswith("Click in this window, again and again,"), question
+    assert "Score board" not in question and "ab12cd34" not in question and "Click in 0," not in question
+
+
 def test_a_key_on_screen_never_reaches_the_question():
     from openskydive_bridge.redact import Redactor
 
@@ -1069,3 +1090,46 @@ def test_another_app_in_front_by_the_sources_word_ends_it_before_the_click():
     stream = FrontStream(desk := StreamDesk([{"lit": (2, 3)}]), [{"lit": (2, 3)}] + moving(6, start=3), [(True, None)])
     done = go(loop(desk, frames=stream.open, front=lambda: 5), most=5)
     assert done.ended == "front_changed" and done.clicks == 1  # openSkydive's own bar, or none: not the app
+
+
+def test_the_area_question_reaches_the_bridges_authorizer_through_the_agent_with_its_picture_text_and_target():
+    # The product path: the jiuwen agent's own gate (_gated) is watch_and_click's authorize, and the run's
+    # Authorizer behind it. What the area mode shows with its question must reach the overlay's confirm as made.
+    from openskydive_bridge.arbiter import Arbiter
+    from openskydive_bridge.authorizer import Authorizer
+    from openskydive_bridge.confirmation import Confirmations
+    from openskydive_bridge.gate import Gate
+    from openskydive_bridge.jiuwen_agent import JiuwenAgent
+    from openskydive_bridge.run import Run
+    from openskydive_bridge.scope import EveryApp
+
+    confirmations, confirms = Confirmations(), []
+
+    def emit(event):
+        if event.type == "confirm":
+            confirms.append(dict(event.fields))
+            confirmations.answer(event.fields["id"], False)
+
+    run = Run("t1", emit)
+    arbiter = Arbiter(lambda: confirmations.waiting)
+    arbiter.begin(run.say)
+    agent = JiuwenAgent({})
+    agent._authorize = Authorizer(run, Gate("act", EveryApp(), confirm=False), confirmations, arbiter,  # noqa: SLF001
+                                  on_refused=lambda title, code: None, pictures=True)
+    desk = Desk([{"lit": (2, 3), "lines": [("Lives left", 140, 410)]}])
+    made = []
+    clicker = loop(desk)
+
+    async def seen(title, code, **options):  # what the area mode made, on its way to the agent's gate
+        if options.get("always_ask"):
+            made.append(options)
+        return await agent._gated(title, code, **options)  # noqa: SLF001
+
+    clicker._area._authorize = seen  # noqa: SLF001
+    done = go(clicker)
+    assert done.ended == "refused" and not clicked(desk)
+    assert len(made) == 1 and len(confirms) == 1
+    sent = confirms[0]
+    assert valid_preview(sent["preview"]) and sent["preview"] == made[0]["preview"]
+    assert sent["screen_text"] == made[0]["screen_text"] and "Lives left" in sent["screen_text"]
+    assert sent["target"] == made[0]["target"] == "the lit cell"

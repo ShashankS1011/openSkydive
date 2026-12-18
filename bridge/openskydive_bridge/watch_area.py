@@ -76,7 +76,7 @@ from .locate_model import Backend
 from .pixels import Unreadable, decode
 from .region_guard import Grid, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 from .same_control import buttons_corner, quoted, seen, touches
-from .window_frames import Frame, unusable, window_of
+from .window_frames import Frame, app_of, unusable, window_of
 
 MAX_AREA_SHARE = 0.60  # of the window: an outer limit, not what keeps a click safe
 MAX_SIDE_SHARE = 0.90
@@ -387,7 +387,7 @@ class AreaClicker:
         inner = (area[0] + EDGE, area[1] + EDGE, area[2] - EDGE, area[3] - EDGE)
         agreement = Agreement(app, inner, most, float("inf"), self._clock, window=window)
         read = lines_in(looked.raw, area)
-        question = self._question(app, area, looked, block, [line for line in read if wordy(line)], bool(read),
+        question = self._question(area, looked, block, [line for line in read if wordy(line)], bool(read),
                                   most, seconds)
         picture = self._preview(looked.content, looked.image, area, (x, y), block) if self._preview else None
         if picture is None:  # never asked without the picture of what it agrees to
@@ -408,12 +408,21 @@ class AreaClicker:
         finally:
             self._revoke(agreement)
 
-    def _question(self, app, area, looked: Look, block: Block, words: list[str], any_text: bool, most,
+    def _named(self, looked: Look) -> str:
+        """The app as the question names it: the driver's own name for it, from the caption of the picture asked
+        about (the system's name for the process, not anything the page or the model wrote), scrubbed and cut; else
+        "this window". Never the reference a tool was given (a bare number such as 0), and never the window's title:
+        that is window text, which the page controls and which only ``screen_text`` carries."""
+        name = app_of(looked.frame.caption)
+        return fit_screen_text([name], self._scrub)[0] if name else "this window"
+
+    def _question(self, area, looked: Look, block: Block, words: list[str], any_text: bool, most,
                   seconds) -> str:
         """The bridge's own words only. The area's lines that are more than numbers are counted in a warning, not
         quoted: the window's text goes in ``screen_text`` alone, which the overlay shows and remote clients never
         get (the question itself reaches them). What the assistant wrote is shown apart too."""
-        return (f"Click in {app}, again and again, {block.describe()} wherever one shows inside the area "
+        return (f"Click in {self._named(looked)}, again and again, {block.describe()} wherever one shows inside the "
+                f"area "
                 f"{placed(area, looked.content)} (outlined in the picture); up to {most} clicks within {seconds:g} s."
                 + (f" There is text in the area ({len(words)} line{'s' if len(words) != 1 else ''} that "
                    f"{'are' if len(words) != 1 else 'is'} more than numbers, shown below with the window's text); "

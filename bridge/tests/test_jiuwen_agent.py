@@ -827,3 +827,26 @@ def test_the_agents_own_configuration_launches_the_driver_without_the_cursor_whe
     assert "COMPUTER_USE_POINTER" not in (JiuwenAgent({"COMPUTER_USE_POINTER": "1"})._config().mcp_config().env)
     monkeypatch.setattr(jiuwen_agent, "area_possible", lambda env: False)
     assert "COMPUTER_USE_POINTER" not in JiuwenAgent({})._config().mcp_config().env
+
+
+async def test_a_watch_and_click_call_with_no_run_in_charge_is_refused_not_an_error():
+    from openskydive_bridge.real_agent import NO_RUN
+
+    agent = JiuwenAgent({})  # no run yet: the agent's authorize refuses everything
+    for options in ({"always_ask": True, "repeat": object(), "preview": "data:image/png;base64,AA==",
+                     "screen_text": ["Lives left"], "target": "the lit cell"}, {"probe": True}):
+        assert await agent._gated("Click in Board", "code", **options) == NO_RUN  # noqa: SLF001
+
+
+def test_the_agents_gate_takes_every_option_the_authorizer_takes():
+    # Stand-ins for the Authorizer take **keywords, so a new option the agent's gate does not pass on fails only
+    # on the product path (the area mode's picture, once). The gate's options are the Authorizer's, by name.
+    import inspect
+
+    from openskydive_bridge.authorizer import Authorizer
+
+    def options(function):
+        return {name for name, parameter in inspect.signature(function).parameters.items()
+                if parameter.kind is inspect.Parameter.KEYWORD_ONLY}
+
+    assert options(JiuwenAgent._gated) == options(Authorizer.__call__)  # noqa: SLF001

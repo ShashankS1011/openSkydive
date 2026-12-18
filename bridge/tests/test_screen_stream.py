@@ -1,8 +1,11 @@
 """The screen stream's reader, against a stand-in helper with synthetic frames (and the real helper when it is built)."""
 
+import os
+import plistlib
+import shutil
+import subprocess
 import sys
 import threading
-import os
 import time
 from pathlib import Path
 
@@ -378,3 +381,176 @@ def test_no_confirmation_before_the_first_callback(helper):
     with stream(helper, "--no-frames") as s:
         time.sleep(0.1)
         assert s.confirmed() is None and s.latest() is None
+
+
+# -- where the helper is found ---------------------------------------------------------------
+
+
+def test_the_installed_app_runs_its_own_helper(tmp_path, monkeypatch):
+    module = tmp_path / "openSkydive.app" / "Contents" / "Resources" / "bridge" / "openskydive_bridge" / "screen_stream.py"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    expected = (tmp_path / "openSkydive.app" / "Contents" / "Helpers" / ss.APP / "Contents" / "MacOS" / ss.EXE).resolve()
+    assert ss.bundled_helper(module) == expected
+    checkout = tmp_path / "checkout" / "bridge" / "openskydive_bridge" / "screen_stream.py"
+    checkout.parent.mkdir(parents=True)
+    checkout.touch()
+    assert ss.bundled_helper(checkout) is None
+
+
+def test_the_setting_comes_first_then_the_apps_copy_then_the_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv(ss.ENV, str(tmp_path / "mine"))
+    assert ss.helper_path() == tmp_path / "mine"
+    monkeypatch.delenv(ss.ENV)
+    monkeypatch.setattr(ss, "bundled_helper", lambda: tmp_path / "app-helper")
+    assert ss.helper_path() == ss.support_helper()
+    assert ss.support_helper().parts[-6:-3] == ("Application Support", "openSkydive", ss.APP)
+    monkeypatch.setattr(ss, "bundled_helper", lambda: None)
+    assert ss.helper_path() == ss.DEFAULT_HELPER
+
+
+def _bundle(root, body=b"v1"):
+    exe = root / ss.APP / "Contents" / "MacOS" / ss.EXE
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"#!/bin/sh\n" + body + b"\n")
+    exe.chmod(0o755)
+    (root / ss.APP / "Contents" / "Info.plist").write_bytes(body)
+    return exe
+
+
+def _copy(src, dst):
+    shutil.copytree(src, dst, symlinks=True)
+
+
+def _install(source, target, *, running=False, verify=None, copy=_copy):
+    return ss.install_helper(source, target, running=lambda _: running, verify=verify or (lambda _: None), copy=copy)
+
+
+def _left_over(target):
+    return sorted(p.name for p in target.parents[3].iterdir())
+
+
+def test_the_app_copies_its_helper_out_once_and_again_when_it_changes(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+    checked = []
+    ok = lambda bundle: checked.append(bundle) or None  # noqa: E731
+    assert _install(source, target, verify=ok) is None
+    assert target.read_bytes() == source.read_bytes() and os.access(target, os.X_OK) and len(checked) == 1
+    assert _install(source, target, verify=ok) is None
+    assert len(checked) == 1  # the same bytes: nothing copied
+    _bundle(tmp_path / "app", b"v2")  # an app update
+    assert _install(source, target, verify=ok) is None
+    assert target.read_bytes().endswith(b"v2\n") and len(checked) == 2
+    assert _left_over(target) == [ss.APP]  # no temporary or old folder left
+
+
+def test_a_link_to_another_target_is_a_difference(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+    (source.parents[1] / "Link").symlink_to("MacOS")
+    _install(source, target)
+    assert ss._same_tree(source.parents[2], target.parents[2])
+    (source.parents[1] / "Link").unlink()
+    (source.parents[1] / "Link").symlink_to("Info.plist")
+    assert not ss._same_tree(source.parents[2], target.parents[2])
+    assert _install(source, target) is None
+    assert os.readlink(target.parents[1] / "Link") == "Info.plist"
+
+
+def test_a_running_helper_is_not_replaced_but_still_checked(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+    _install(source, target)
+    _bundle(tmp_path / "app", b"v2")
+    assert _install(source, target, running=True) is None
+    assert target.read_bytes().endswith(b"v1\n")
+    why = _install(source, target, running=True, verify=lambda _: "not signed as it should be")
+    assert why.endswith("cannot be used: not signed as it should be")
+
+
+def test_a_copy_that_does_not_verify_is_not_used(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+    why = _install(source, target, verify=lambda _: "its signature does not verify")
+    assert "cannot be used: its signature does not verify" in why
+    assert not target.exists() and _left_over(target) == []
+
+
+def test_an_old_copy_stays_when_the_new_one_does_not_verify(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+    _install(source, target)
+    _bundle(tmp_path / "app", b"v2")
+    assert "cannot be used" in _install(source, target, verify=lambda _: "bad")
+    assert target.read_bytes().endswith(b"v1\n") and _left_over(target) == [ss.APP]
+
+
+def test_a_failed_copy_leaves_nothing_behind(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+
+    def half_copy(src, dst):
+        _copy(src, dst)
+        raise subprocess.TimeoutExpired("ditto", 30)
+
+    assert "could not copy" in _install(source, target, copy=half_copy)
+    assert _left_over(target) == []
+
+
+def test_two_starts_copying_at_once_both_end_with_the_helper(tmp_path):
+    source = _bundle(tmp_path / "app")
+    target = ss.support_helper(tmp_path / "support")
+
+    def other_start_wins(src, dst):
+        _copy(src, dst)
+        _copy(src, target.parents[2])  # another start put the same copy in place meanwhile
+
+    assert _install(source, target, copy=other_start_wins) is None
+    assert target.read_bytes() == source.read_bytes() and _left_over(target) == [ss.APP]
+
+
+def test_running_means_this_executable_not_a_command_line_that_names_it(tmp_path):
+    exe = _bundle(tmp_path / "app")
+    link = tmp_path / "link"
+    link.symlink_to(exe)
+    assert ss._running(exe, paths=lambda: ["/bin/zsh", str(exe)])
+    assert ss._running(exe, paths=lambda: [str(link)])  # the same file by another path
+    assert not ss._running(exe, paths=lambda: ["/usr/bin/tail", str(exe) + "2", str(exe.parent)])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the process list is read through macOS libproc")
+def test_the_process_list_has_this_python():
+    assert os.path.realpath(sys.executable) in {os.path.realpath(p) for p in ss._process_paths()}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="codesign and ditto are macOS only")
+def test_only_the_exact_identifier_verifies(tmp_path):
+    def signed(root, identifier):
+        exe = _bundle(root)
+        shutil.copy("/usr/bin/true", exe)  # a Mach-O program, so the signature sits in the executable
+        plistlib.dump({"CFBundleExecutable": ss.EXE, "CFBundleIdentifier": identifier},
+                      (exe.parents[1] / "Info.plist").open("wb"))
+        subprocess.run(["codesign", "--force", "-s", "-", "-i", identifier, str(exe.parents[2])],
+                       check=True, capture_output=True)
+        return exe.parents[2]
+
+    assert ss._verify(signed(tmp_path / "a", ss.IDENTIFIER)) is None
+    assert "does not verify" in ss._verify(signed(tmp_path / "b", ss.IDENTIFIER + "2"))
+    assert "does not verify" in ss._verify(signed(tmp_path / "c", ss.IDENTIFIER[:-1]))
+    source = tmp_path / "a" / ss.APP / "Contents" / "MacOS" / ss.EXE
+    target = ss.support_helper(tmp_path / "support")
+    assert ss.install_helper(source, target, running=lambda _: False) is None  # real ditto and codesign
+    assert ss._verify(target.parents[2]) is None and _left_over(target) == [ss.APP]
+
+
+def test_offered_in_the_app_copies_the_helper_first(tmp_path, monkeypatch):
+    source = tmp_path / "bundled"
+    source.write_text("x")
+    source.chmod(0o755)
+    calls = []
+    monkeypatch.delenv(ss.ENV, raising=False)
+    monkeypatch.setattr(ss, "bundled_helper", lambda: source)
+    monkeypatch.setattr(ss, "install_helper", lambda s, t: calls.append((s, t)) or "could not copy (stand-in)")
+    assert ss.offered("darwin") == "could not copy (stand-in)"
+    assert calls == [(source, ss.support_helper())]

@@ -448,7 +448,8 @@ body {
 .checklist li { margin: 8px 0; font-size: 13px; }
 .history { list-style: none; padding: 0; margin: 0; }
 .history li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid #e3e5ea; font-size: 13px; }
-.history .summary { color: #6b7080; grid-column: 1; }
+.history .summary, .history .meta { color: #6b7080; grid-column: 1; }
+.history .meta { font-size: 12px; }
 .history .when { color: #6b7080; grid-row: 1; grid-column: 2; font-size: 12px; }
 .history li[data-outcome="failed"] .summary { color: #b42318; }
 

@@ -60,7 +60,7 @@ describe("windowEffects", () => {
   it("records a finished task with what was asked and how it ended", () => {
     expect(windowEffects(working, done)).toContainEqual({
       type: "record",
-      entry: { request: "Export this report", mode: "act", outcome: "done", summary: "Saved it", steps: 1 },
+      entry: { request: "Export this report", mode: "act", outcome: "done", summary: "Saved it", steps: 1, durationMs: 0 },
     });
   });
 
@@ -68,7 +68,7 @@ describe("windowEffects", () => {
     const failed = after(working, [{ type: "failed", task: "t1", reason: "Couldn't find it", detail: "" }]);
     expect(windowEffects(working, failed)).toContainEqual({
       type: "record",
-      entry: { request: "Export this report", mode: "act", outcome: "failed", summary: "Couldn't find it", steps: 1 },
+      entry: { request: "Export this report", mode: "act", outcome: "failed", summary: "Couldn't find it", steps: 1, durationMs: 0 },
     });
   });
 
@@ -76,7 +76,21 @@ describe("windowEffects", () => {
     const stopped = after(working, [{ type: "ui/stop" }]);
     expect(windowEffects(working, stopped)).toContainEqual({
       type: "record",
-      entry: { request: "Export this report", mode: "act", outcome: "stopped", summary: "", steps: 1 },
+      entry: { request: "Export this report", mode: "act", outcome: "stopped", summary: "", steps: 1, durationMs: 0 },
+    });
+  });
+
+  it("records how long the task took", () => {
+    const timed = after(working, [{ type: "ui/tick", at: 12_000 }]);
+    const finished = after(timed, [{ type: "done", task: "t1", summary: "Saved it", steps: 3 }]);
+    expect(windowEffects(timed, finished)).toContainEqual({
+      type: "record",
+      entry: { request: "Export this report", mode: "act", outcome: "done", summary: "Saved it", steps: 1, durationMs: 12_000 },
+    });
+    // Stopping forgets the elapsed time, so the record must come from the running state.
+    expect(windowEffects(timed, after(timed, [{ type: "ui/stop" }]))).toContainEqual({
+      type: "record",
+      entry: { request: "Export this report", mode: "act", outcome: "stopped", summary: "", steps: 1, durationMs: 12_000 },
     });
   });
 

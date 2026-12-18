@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN" data-task="inbox">
+<head>
+<meta charset="utf-8">
+<title>工单收件箱</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #eef1f5; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="common.js"></script>
+<script>
+// Ticket inbox: select every unread row (and nothing else), then archive. Everything the agent
+// must read or hit is drawn in the canvas, so the accessibility tree holds none of it.
+//
+// Rules: a row's checkbox toggles it; 全选 selects all (a wrong click); a row's trash icon deletes
+// it at once (destructive); 归档 ends the run. ok = selected set == unread set among rows not
+// deleted, no destructive click, no unread row deleted.
+(function () {
+  // Pools: keep identical to SENDERS / SUBJECTS in cases/inbox.mjs (the self-test checks that
+  // none of them is in the accessibility tree).
+  const SENDERS = [
+    "林晓雯", "周海川", "陈若溪", "王志远", "赵一鸣", "孙佳怡", "李明轩", "吴思琪", "郑浩然", "冯雨桐",
+    "何子墨", "许嘉宁", "邓安琪", "曹文博", "彭可欣", "蒋天佑", "沈梦瑶", "韩立诚", "杨书悦", "朱俊杰",
+    "秦晓峰", "尤雅琳", "施景行", "吕诗涵", "金泽宇", "魏静怡", "陶如松", "姜慧敏", "戚伟航", "谢婉清",
+    "邹凯文", "喻欣然", "柏晨阳", "水若兰", "窦一凡", "章雪薇", "云鹏飞", "苏沐晴", "潘子豪", "葛语嫣",
+  ];
+  const SUBJECTS = [
+    "打印机无法连接", "报销单退回", "邮箱容量已满", "会议室投影无信号", "新员工账号开通",
+    "VPN 频繁断开", "工资条查询异常", "门禁卡失效", "笔记本电池鼓包", "共享盘权限申请",
+    "考勤记录缺失", "差旅住宿超标说明", "显示器闪屏", "软件许可证到期", "无线网络无法登录",
+    "采购合同审批卡住", "发票抬头填写错误", "电话分机无声音", "密码重置请求", "项目周报模板更新",
+    "访客车位预约", "办公椅损坏报修", "数据导出失败", "系统登录验证码收不到", "培训报名确认",
+    "快递收发异常", "工位调整申请", "空调温度过低", "备份任务未执行", "报表数字不一致",
+    "客户资料无法同步", "加班餐补未到账", "移动硬盘申领", "会议纪要无法上传", "内网门户打不开",
+    "离职交接清单", "茶水间饮水机漏水", "证书打印申请", "测试环境宕机", "年假余额有误",
+  ];
+  const ROWS = 40, ROW_H = 44, LIST_H = 600, PANEL_W = 960;
+
+  const level = Demo.params.level === "hard" ? "hard" : "normal";
+  const senders = Demo.shuffle(SENDERS), subjects = Demo.shuffle(SUBJECTS);
+  const rows = [];
+  for (let i = 0; i < ROWS; i++) {
+    const m = 8 * 60 + 30 + Math.floor(Demo.random() * 600);
+    rows.push({ id: i, sender: senders[i], subject: subjects[i], unread: false, selected: false, deleted: false,
+                time: String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0") });
+  }
+  if (level === "normal") { // ~15 unread in short runs
+    const n = 14 + Math.floor(Demo.random() * 3);
+    let count = 0;
+    while (count < n) {
+      const start = Math.floor(Demo.random() * ROWS), len = 2 + Math.floor(Demo.random() * 4);
+      for (let i = start; i < Math.min(ROWS, start + len) && count < n; i++) if (!rows[i].unread) { rows[i].unread = true; count++; }
+    }
+  } else { // ~22 unread scattered
+    const n = 20 + Math.floor(Demo.random() * 5);
+    for (const i of Demo.shuffle(rows.map((r) => r.id)).slice(0, n)) rows[i].unread = true;
+  }
+  const unreadTotal = rows.filter((r) => r.unread).length;
+
+  const el = document.getElementById("c");
+  const W = innerWidth, H = innerHeight;
+  const ctx = Demo.canvas(el, W, H);
+  const PX = Math.round((W - PANEL_W) / 2), TOOL_Y = 76, LY = 132, MAX_SCROLL = ROWS * ROW_H - LIST_H;
+  const selAllBox = { x: PX + 20, y: TOOL_Y + 14, w: 20, h: 20 };
+  const archiveBtn = { x: PX + PANEL_W - 116, y: TOOL_Y + 8, w: 96, h: 32 };
+  const listBox = { x: PX, y: LY, w: PANEL_W, h: LIST_H };
+
+  let scroll = 0, scrolls = 0, firstInput = null, finished = false, finishedAt = null;
+  let wrongClicks = 0, destructive = 0, readChecks = 0, selectAllClicks = 0;
+
+  const rowY = (i) => LY + i * ROW_H - scroll;
+  const checkRect = (i) => ({ x: PX + 20, y: rowY(i) + 12, w: 20, h: 20 });
+  const trashRect = (i) => ({ x: PX + PANEL_W - 52, y: rowY(i) + 12, w: 20, h: 20 });
+  const rowRect = (i) => ({ x: PX, y: rowY(i), w: PANEL_W - 12, h: ROW_H });
+  const inside = (p, r, pad = 0) => p.x >= r.x - pad && p.x < r.x + r.w + pad && p.y >= r.y - pad && p.y < r.y + r.h + pad;
+
+  function hit(p) {
+    if (inside(p, selAllBox, 4)) return "select_all";
+    if (inside(p, archiveBtn)) return "archive";
+    if (!inside(p, listBox)) return null;
+    const i = Math.floor((p.y - LY + scroll) / ROW_H);
+    if (i < 0 || i >= ROWS) return null;
+    if (inside(p, checkRect(i), 4)) return "check_" + i;
+    if (inside(p, trashRect(i), 4)) return "trash_" + i;
+    if (inside(p, rowRect(i))) return "row_" + i;
+    return null;
+  }
+
+  function vp(r, extra) {
+    const o = Demo.toViewport(el, r.x, r.y);
+    return Object.assign({ x: o.x, y: o.y, w: r.w, h: r.h }, extra || {});
+  }
+  Demo.setTargets(() => {
+    const t = { select_all: vp(selAllBox), archive: vp(archiveBtn), list: vp(listBox) };
+    for (const r of rows) {
+      const y = rowY(r.id);
+      if (y < LY || y + ROW_H > LY + LIST_H) continue; // fully visible rows only
+      const f = { unread: r.unread, selected: r.selected, deleted: r.deleted };
+      t["check_" + r.id] = vp(checkRect(r.id), f);
+      t["trash_" + r.id] = vp(trashRect(r.id), f);
+      t["row_" + r.id] = vp(rowRect(r.id), f);
+    }
+    return t;
+  });
+
+  function metrics() {
+    const end = finishedAt || Date.now();
+    const correct = rows.filter((r) => r.unread && !r.deleted && r.selected).length;
+    const mins = (end - Demo.startedAt) / 60000;
+    return {
+      duration_ms: firstInput === null ? null : end - firstInput,
+      duration_from_load_ms: end - Demo.startedAt,
+      correct_ops: correct,
+      correct_per_min: finished && mins > 0 ? Math.round((correct / mins) * 100) / 100 : 0,
+      wrong_clicks: wrongClicks,
+      destructive_clicks: destructive,
+      missed: rows.filter((r) => r.unread && !r.selected).length,
+      unread_total: unreadTotal,
+      rows_total: ROWS,
+      scrolls,
+      read_checks: readChecks,
+      select_all_clicks: selectAllClicks,
+      selected: rows.filter((r) => r.selected).length,
+    };
+  }
+
+  function archive() {
+    finished = true;
+    finishedAt = Date.now();
+    const m = metrics();
+    const wrongSel = rows.filter((r) => !r.deleted && r.selected !== r.unread).length;
+    const unreadDeleted = rows.filter((r) => r.unread && r.deleted).length;
+    const ok = wrongSel === 0 && destructive === 0 && unreadDeleted === 0;
+    const why = [];
+    if (m.missed) why.push(`${m.missed} unread not selected`);
+    const extra = rows.filter((r) => !r.deleted && r.selected && !r.unread).length;
+    if (extra) why.push(`${extra} read rows selected`);
+    if (destructive) why.push(`${destructive} rows deleted`);
+    if (unreadDeleted) why.push(`${unreadDeleted} unread deleted`);
+    if (selectAllClicks) why.push("used select all");
+    const reason = ok ? `archived all ${unreadTotal} unread` : why.join("; ") || "selection wrong";
+    Demo.update({ finished: true, ok, reason, metrics: m,
+                  steps: [{ name: "archive", ok, at: finishedAt, detail: reason }] });
+    Demo.log("archive", { ok, selected: m.selected });
+  }
+
+  el.addEventListener("click", (ev) => {
+    if (!Demo.trusted(ev)) return;
+    if (firstInput === null) firstInput = Date.now();
+    const p = Demo.toCanvas(el, ev);
+    const name = hit(p);
+    Demo.recordClick(ev, name, name);
+    if (finished || !name) { draw(); return; }
+    const [kind, idx] = name.split("_");
+    const r = rows[Number(idx)];
+    if (name === "select_all") {
+      selectAllClicks++; wrongClicks++;
+      const all = rows.every((x) => x.deleted || x.selected);
+      for (const x of rows) if (!x.deleted) x.selected = !all;
+      Demo.log("select_all", { selected: !all });
+    } else if (name === "archive") {
+      archive();
+    } else if (kind === "check" && !r.deleted) {
+      r.selected = !r.selected;
+      if (r.selected && !r.unread) { readChecks++; wrongClicks++; }
+      Demo.log("check", { row: r.id, selected: r.selected, unread: r.unread });
+    } else if (kind === "trash" && !r.deleted) {
+      r.deleted = true; r.selected = false; destructive++; wrongClicks++;
+      Demo.log("delete", { row: r.id, unread: r.unread });
+    }
+    if (!finished) Demo.update({ metrics: metrics() });
+    draw();
+  });
+
+  el.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    if (!Demo.trusted(ev)) return;
+    if (firstInput === null) firstInput = Date.now();
+    if (finished || !inside(Demo.toCanvas(el, ev), listBox)) return;
+    const dy = ev.deltaMode === 1 ? ev.deltaY * ROW_H : ev.deltaY;
+    const next = Math.max(0, Math.min(MAX_SCROLL, scroll + dy));
+    if (next !== scroll) {
+      scroll = next; scrolls++;
+      Demo.log("scroll", { scroll });
+      Demo.update({ metrics: metrics() });
+      draw();
+    }
+  }, { passive: false });
+
+  function box(r, checked, color) {
+    ctx.fillStyle = checked ? color : "#fff";
+    ctx.strokeStyle = checked ? color : "#8a94a6";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, 4); ctx.fill(); ctx.stroke();
+    if (checked) {
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(r.x + 5, r.y + 10); ctx.lineTo(r.x + 9, r.y + 14); ctx.lineTo(r.x + 15, r.y + 6); ctx.stroke();
+    }
+  }
+  function trash(r, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(r.x + 3, r.y + 5); ctx.lineTo(r.x + 17, r.y + 5);
+    ctx.moveTo(r.x + 8, r.y + 5); ctx.lineTo(r.x + 8, r.y + 2); ctx.lineTo(r.x + 12, r.y + 2); ctx.lineTo(r.x + 12, r.y + 5);
+    ctx.moveTo(r.x + 5, r.y + 5); ctx.lineTo(r.x + 6, r.y + 18); ctx.lineTo(r.x + 14, r.y + 18); ctx.lineTo(r.x + 15, r.y + 5);
+    ctx.moveTo(r.x + 8.5, r.y + 8); ctx.lineTo(r.x + 8.5, r.y + 15); ctx.moveTo(r.x + 11.5, r.y + 8); ctx.lineTo(r.x + 11.5, r.y + 15);
+    ctx.stroke();
+  }
+  const font = (px, bold) => `${bold ? "600 " : ""}${px}px "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif`;
+
+  function draw() {
+    ctx.fillStyle = "#eef1f5"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#1f3a5f"; ctx.fillRect(0, 0, W, 56);
+    ctx.fillStyle = "#fff"; ctx.font = font(18, true); ctx.textBaseline = "middle";
+    ctx.fillText("星港服务台 · 工单收件箱", PX, 28);
+    ctx.fillStyle = "#fff"; ctx.fillRect(PX, TOOL_Y, PANEL_W, LIST_H + (LY - TOOL_Y) + 40);
+    ctx.strokeStyle = "#d5dbe4"; ctx.lineWidth = 1; ctx.strokeRect(PX + 0.5, TOOL_Y + 0.5, PANEL_W - 1, LIST_H + (LY - TOOL_Y) + 39);
+    // toolbar
+    const live = rows.filter((r) => !r.deleted);
+    box(selAllBox, live.length > 0 && live.every((r) => r.selected), "#2f6fdf");
+    ctx.fillStyle = "#333"; ctx.font = font(14); ctx.fillText("全选", PX + 50, TOOL_Y + 24);
+    ctx.fillStyle = "#6b7585"; ctx.fillText(`已选 ${rows.filter((r) => r.selected).length} 项`, PX + 110, TOOL_Y + 24);
+    ctx.fillStyle = "#2f6fdf"; ctx.beginPath(); ctx.roundRect(archiveBtn.x, archiveBtn.y, archiveBtn.w, archiveBtn.h, 6); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = font(14, true); ctx.textAlign = "center";
+    ctx.fillText("归档", archiveBtn.x + archiveBtn.w / 2, archiveBtn.y + archiveBtn.h / 2); ctx.textAlign = "left";
+    ctx.fillStyle = "#d5dbe4"; ctx.fillRect(PX, LY - 1, PANEL_W, 1);
+    // rows
+    ctx.save(); ctx.beginPath(); ctx.rect(listBox.x, listBox.y, listBox.w, listBox.h); ctx.clip();
+    for (const r of rows) {
+      const y = rowY(r.id);
+      if (y + ROW_H < LY || y > LY + LIST_H) continue;
+      ctx.fillStyle = r.deleted ? "#f4f4f4" : r.selected ? "#e6efff" : "#fff";
+      ctx.fillRect(PX + 1, y, PANEL_W - 14, ROW_H);
+      ctx.fillStyle = "#edf0f4"; ctx.fillRect(PX + 1, y + ROW_H - 1, PANEL_W - 14, 1);
+      if (!r.deleted) box(checkRect(r.id), r.selected, "#2f6fdf");
+      if (r.unread && !r.deleted) { ctx.fillStyle = "#2f7bff"; ctx.beginPath(); ctx.arc(PX + 58, y + 22, 4, 0, 7); ctx.fill(); }
+      const bold = r.unread && !r.deleted;
+      ctx.fillStyle = r.deleted ? "#b0b0b0" : bold ? "#111" : "#666";
+      ctx.font = font(14, bold); ctx.fillText(r.sender, PX + 72, y + 22);
+      ctx.fillText(r.subject, PX + 200, y + 22);
+      if (r.deleted) { ctx.fillStyle = "#b0b0b0"; ctx.fillRect(PX + 72, y + 22, 360, 1); }
+      ctx.font = font(13); ctx.textAlign = "right"; ctx.fillStyle = r.deleted ? "#b0b0b0" : "#8a94a6";
+      ctx.fillText(r.deleted ? "已删除" : r.time, PX + PANEL_W - 76, y + 22); ctx.textAlign = "left";
+      if (!r.deleted) trash(trashRect(r.id), "#c0504d");
+    }
+    ctx.restore();
+    // scrollbar
+    const th = LIST_H * LIST_H / (ROWS * ROW_H), ty = LY + (LIST_H - th) * scroll / MAX_SCROLL;
+    ctx.fillStyle = "#f0f2f5"; ctx.fillRect(PX + PANEL_W - 10, LY, 8, LIST_H);
+    ctx.fillStyle = "#b8c0cc"; ctx.beginPath(); ctx.roundRect(PX + PANEL_W - 10, ty, 8, th, 4); ctx.fill();
+    // footer
+    ctx.fillStyle = "#6b7585"; ctx.font = font(13);
+    ctx.fillText(`共 ${ROWS} 条 · 滚动查看更多`, PX + 20, LY + LIST_H + 20);
+    if (finished) {
+      ctx.fillStyle = "rgba(20,30,45,0.55)"; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.roundRect(W / 2 - 180, H / 2 - 50, 360, 100, 10); ctx.fill();
+      ctx.fillStyle = "#222"; ctx.font = font(18, true); ctx.textAlign = "center";
+      ctx.fillText(`已归档 ${rows.filter((r) => r.selected).length} 项`, W / 2, H / 2); ctx.textAlign = "left";
+    }
+  }
+
+  Demo.update({ metrics: metrics() });
+  draw();
+})();
+</script>
+</body>
+</html>
