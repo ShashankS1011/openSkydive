@@ -11,15 +11,17 @@ def test_off_macos_nothing_is_brought_back(monkeypatch):
 
 
 def test_the_front_app_is_read_from_launch_services(monkeypatch):
-    answers = {("front",): "ASN:0x0-0x1a01a:\n", ("info", "-only", "pid", "ASN:0x0-0x1a01a:"): '"pid"=4242\n',
-               ("info", "-only", "bundleid", "ASN:0x0-0x1a01a:"): '"CFBundleIdentifier"="com.apple.Notes"\n'}
+    answers = {("front",): "ASN:0x0-0x1a01a:\n",
+               ("info", "-only", "pid", "-only", "bundleid", "ASN:0x0-0x1a01a:"):
+                   '"pid"=4242\n"CFBundleIdentifier"="com.apple.Notes"\n'}
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: answers[args])
     assert MacForeground().front() == 4242
 
 
 def test_openskydives_own_bar_in_front_is_not_an_app_to_type_into_or_bring_back(monkeypatch):
-    answers = {("front",): "ASN:0x0-0x1b01b:\n", ("info", "-only", "pid", "ASN:0x0-0x1b01b:"): '"pid"=5151\n',
-               ("info", "-only", "bundleid", "ASN:0x0-0x1b01b:"): f'"CFBundleIdentifier"="{foreground.OWN_BUNDLE_ID}"\n'}
+    answers = {("front",): "ASN:0x0-0x1b01b:\n",
+               ("info", "-only", "pid", "-only", "bundleid", "ASN:0x0-0x1b01b:"):
+                   f'"pid"=5151\n"CFBundleIdentifier"="{foreground.OWN_BUNDLE_ID}"\n'}
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: answers[args])
     assert MacForeground().front() is None
 
@@ -29,6 +31,22 @@ def test_openskydives_own_bar_in_front_is_not_an_app_to_type_into_or_bring_back(
 def test_no_front_app_is_none(monkeypatch, front):
     monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: front)
     assert MacForeground().front() is None
+
+
+def test_an_app_whose_pid_cannot_be_read_is_none_as_before(monkeypatch):
+    answers = {("front",): "ASN:0x0-0x1c01c:\n",
+               ("info", "-only", "pid", "-only", "bundleid", "ASN:0x0-0x1c01c:"): '"CFBundleIdentifier"="x.y"\n'}
+    monkeypatch.setattr(foreground, "_lsappinfo", lambda *args: answers[args])
+    assert MacForeground().front() is None
+
+
+@pytest.mark.skipif(foreground.sys.platform != "darwin", reason="Launch Services is macOS only")
+def test_the_real_front_app_reads_the_same_as_the_three_call_way():
+    asn = foreground._lsappinfo("front").strip()
+    pid = foreground._PID.search(foreground._lsappinfo("info", "-only", "pid", asn))
+    bundle = foreground._BUNDLE_ID.search(foreground._lsappinfo("info", "-only", "bundleid", asn))
+    before = None if not pid or (bundle and bundle.group(1) == foreground.OWN_BUNDLE_ID) else int(pid.group(1))
+    assert MacForeground().front() == before
 
 
 def test_an_app_is_brought_back_by_opening_its_bundle(monkeypatch):

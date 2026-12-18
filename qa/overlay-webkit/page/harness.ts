@@ -105,8 +105,42 @@ const qa = {
       picture: r('[data-part="preview"]'),
       question: r('[data-part="question"]'),
       screenText: r(".ask-block.screen-text"),
-      buttons: r('[data-part="ask"] > .actions'),
+      buttons: r('[data-part="ask-foot"] > .actions'),
+      foot: r('[data-part="ask-foot"]'),
     };
+  },
+  /** The scroll hint and its "Show the rest" button, as drawn, with the button's full rectangle. */
+  hint: () => {
+    const hint = root.querySelector<HTMLElement>('[data-part="scroll-hint"]');
+    const rest = root.querySelector<HTMLButtonElement>('[data-part="show-rest"]');
+    const box = (n: Element | null) => {
+      if (n === null || !n.isConnected) return null;
+      const { left, top, right, bottom } = n.getBoundingClientRect();
+      return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+    };
+    const allow = [...root.querySelectorAll<HTMLButtonElement>('[data-part="ask"] .actions button')].find((b) =>
+      b.classList.contains("primary"),
+    );
+    return {
+      shown: hint !== null && hint.isConnected,
+      text: hint?.isConnected === true ? (hint.querySelector(".scroll-hint-text")?.textContent ?? "") : "",
+      rest: box(rest),
+      restDisabled: rest?.disabled ?? null,
+      allow: box(allow ?? null),
+    };
+  },
+  /** Presses "Show the rest", as a click does. */
+  showRest: () => {
+    const rest = root.querySelector<HTMLButtonElement>('[data-part="show-rest"]');
+    if (rest === null || !rest.isConnected || rest.disabled) return false;
+    rest.click();
+    return true;
+  },
+  /** The element drawn at a point of the page, by its data-part or text. */
+  at: (x: number, y: number) => {
+    const n = document.elementFromPoint(x, y);
+    const b = n?.closest("button");
+    return b === null || b === undefined ? (n?.getAttribute("data-part") ?? n?.className ?? null) : `button:${b.textContent ?? ""}`;
   },
 };
 (window as unknown as { qa: typeof qa }).qa = qa;

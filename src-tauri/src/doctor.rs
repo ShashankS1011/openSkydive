@@ -17,8 +17,9 @@ use crate::permissions::{self, tcc_services, Permission, Permissions, HELPER_BUN
 
 const FLAG: &str = "--doctor";
 const PING: &str = "--ping";
-/// The probe imports the agent and, with `--ping`, waits up to 20 s for the model.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(40);
+/// The probe imports every module of the agent, about 16 s warm on Windows; a cold start was not measured.
+/// With `--ping` it waits up to 20 s for the model.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 const HELPER_APP: &str = "Jiuwen CUA";
 
 /// Whether to ping the model, when the command line starts with `--doctor`.

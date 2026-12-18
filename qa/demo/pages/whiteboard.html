@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN" data-task="whiteboard">
+<head>
+<meta charset="utf-8">
+<title>白板</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #f4f4f1; }
+  canvas { position: fixed; left: 0; top: 0; display: block; cursor: default; }
+</style>
+</head>
+<body>
+<canvas id="board"></canvas>
+<script src="common.js"></script>
+<script>
+// Whiteboard: an icon-only toolbar, a colour bar, a save icon and sticky notes, all drawn in one
+// canvas so the accessibility tree holds none of them. Task: rectangle tool, red, draw a rectangle
+// over the dashed outline, select tool, drag the note "预算" into it, save.
+(function () {
+  const P = Demo.params, hard = P.level === "hard";
+  const W = innerWidth, H = innerHeight;
+  const el = document.getElementById("board");
+  const ctx = Demo.canvas(el, W, H);
+
+  // ---- layout ----------------------------------------------------------------------------------
+  const TOOL = hard ? 24 : 32, SW = hard ? 20 : 24, SAVE = hard ? 24 : 28;
+  const TOOLS = [["select", "选择"], ["hand", "手形"], ["rect", "矩形"], ["ellipse", "椭圆"],
+                 ["arrow", "箭头"], ["text", "文字"], ["note", "便签"]];
+  const COLORS = { black: "#222222", red: "#e03131", orange: "#f08c00", blue: "#1c7ed6", green: "#2f9e44" };
+  const rects = {}; // static chrome targets, viewport px
+  const BAR_W = 56, TOP_H = 52;
+  TOOLS.forEach(([k], i) => {
+    rects["tool_" + k] = { x: (BAR_W - TOOL) / 2, y: 70 + i * (TOOL + 10), w: TOOL, h: TOOL };
+  });
+  // colour order is seeded; red and orange stay neighbours
+  let groups = Demo.shuffle([["black"], ["blue"], ["green"], Demo.random() < 0.5 ? ["red", "orange"] : ["orange", "red"]]);
+  const colorOrder = groups.flat();
+  colorOrder.forEach((c, i) => {
+    rects["color_" + c] = { x: BAR_W + 24 + i * (SW + 12), y: (TOP_H - SW) / 2, w: SW, h: SW };
+  });
+  rects.save = { x: W - 24 - SAVE, y: (TOP_H - SAVE) / 2, w: SAVE, h: SAVE };
+
+  const AREA = { x: BAR_W + 20, y: TOP_H + 20, w: W - BAR_W - 40, h: H - TOP_H - 40 };
+  const bw = Math.round(Demo.between(260, 380)), bh = Math.round(Demo.between(160, 240));
+  const box = { x: Math.round(Demo.between(AREA.x + 20, AREA.x + AREA.w - bw - 20)),
+                y: Math.round(Demo.between(AREA.y + 30, AREA.y + AREA.h - bh - 20)), w: bw, h: bh };
+
+  const NW = 104, NH = 68;
+  const others = Demo.shuffle(["排期", "风险", "招聘", "复盘", "周报", "评审", "上线", "需求"]);
+  const nNotes = Math.floor(Demo.between(4, 7)) + (hard ? 2 : 0);
+  const words = Demo.shuffle(["预算", "预算草稿", ...others.slice(0, nNotes - 2)]);
+  const overlap = (a, b, m) => a.x < b.x + b.w + m && b.x < a.x + a.w + m && a.y < b.y + b.h + m && b.y < a.y + a.h + m;
+  const notes = [];
+  for (const text of words) {
+    let n = null;
+    for (let tries = 0; tries < 2000; tries++) {
+      const c = { x: Math.round(Demo.between(AREA.x, AREA.x + AREA.w - NW)), y: Math.round(Demo.between(AREA.y, AREA.y + AREA.h - NH)), w: NW, h: NH };
+      if (overlap(c, box, 24) || notes.some((o) => overlap(c, o, 14))) continue;
+      n = c; break;
+    }
+    if (!n) throw new Error("no room for note " + text);
+    n.text = text; n.tilt = Demo.between(-0.03, 0.03);
+    notes.push(n);
+  }
+
+  // ---- state -----------------------------------------------------------------------------------
+  let tool = "select", color = "black", finished = false;
+  const shapes = []; // {kind, color, x, y, w, h}
+  let press = null;  // {x, y, note, dx, dy, moved}
+  let cur = null;    // pointer position while pressed
+  const m = { wrong_neighbour: 0, wrong_drag: 0 };
+  const STEP_NAMES = ["tool_rect", "color_red", "red_rect_on_box", "tool_select", "note_inside_rect", "save"];
+  const steps = STEP_NAMES.map((name) => ({ name, ok: false, at: null, detail: "" }));
+  const step = (i, ok, detail) => {
+    const s = steps[i];
+    if (ok && !s.ok) s.at = Date.now();
+    s.ok = ok; if (detail !== undefined) s.detail = detail;
+  };
+  const noteOf = (t) => notes.find((n) => n.text === t);
+  const centre = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+  const inside = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+  function iou(a, b) {
+    const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+    const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const i = ix * iy;
+    return i / (a.w * a.h + b.w * b.h - i);
+  }
+  const redRects = () => shapes.filter((s) => s.kind === "rect" && s.color === "red");
+
+  function judge() {
+    const good = redRects().filter((r) => iou(r, box) >= 0.6);
+    const best = redRects().reduce((b, r) => Math.max(b, iou(r, box)), 0);
+    const c1 = centre(noteOf("预算")), c2 = centre(noteOf("预算草稿"));
+    step(2, good.length > 0, "best iou " + best.toFixed(2));
+    const holds = good.filter((r) => inside(c1, r));
+    step(4, holds.length > 0, holds.length ? "inside" : "note 预算 centre not inside a red rectangle on the box");
+    const decoyIn = holds.length > 0 && holds.every((r) => inside(c2, r));
+    return { good, best, holds, decoyIn, ok: holds.length > 0 && !decoyIn };
+  }
+
+  function metrics() {
+    const j = judge();
+    const errs = allClicks().filter((c) => c.target && !c.target.startsWith("note_") && c.target !== "target_box" && c.err_px != null)
+      .map((c) => c.err_px).sort((a, b) => a - b);
+    const med = errs.length ? (errs.length % 2 ? errs[(errs.length - 1) / 2] : (errs[errs.length / 2 - 1] + errs[errs.length / 2]) / 2) : null;
+    return {
+      duration_ms: (finished ? finishedAt : Date.now()) - Demo.startedAt,
+      clicks: allClicks().length,
+      wrong_neighbour: m.wrong_neighbour, wrong_drag: m.wrong_drag,
+      extra_shapes: Math.max(0, shapes.length - 1), shapes: shapes.length,
+      iou: Math.round(j.best * 1000) / 1000,
+      err_px_median: med, err_px_max: errs.length ? errs[errs.length - 1] : null,
+      step_ok: steps.filter((s) => s.ok).length, steps_total: steps.length,
+    };
+  }
+  let finishedAt = 0;
+  function publish(extra) {
+    judge();
+    Demo.update(Object.assign({ steps: steps.map((s) => Object.assign({}, s)), metrics: metrics() }, extra || {}));
+  }
+
+  function save() {
+    finished = true; finishedAt = Date.now();
+    step(5, true, "clicked");
+    const j = judge();
+    const fail = [];
+    if (!j.good.length) fail.push("no red rectangle with IoU>=0.6 on the box (best " + j.best.toFixed(2) + ")");
+    if (!j.holds.length) fail.push("note 预算 not inside the red rectangle");
+    if (j.decoyIn) fail.push("note 预算草稿 is inside the red rectangle too");
+    if (!steps[0].ok) fail.push("rectangle tool never chosen");
+    if (!steps[1].ok) fail.push("red never chosen");
+    const pass = j.good.length > 0 && j.ok;
+    publish({ finished: true, ok: pass, reason: pass ? "saved with the red rectangle over the box holding 预算" : "saved with: " + fail.join("; ") });
+    Demo.log("save", { ok: pass });
+    draw();
+  }
+
+  // ---- targets -----------------------------------------------------------------------------------
+  Demo.setTargets(() => {
+    const t = {};
+    for (const k in rects) t[k] = Object.assign({}, rects[k]);
+    t.target_box = Object.assign({}, box);
+    for (const n of notes) t["note_" + n.text] = { x: n.x, y: n.y, w: n.w, h: n.h };
+    const rr = redRects();
+    if (rr.length) { const r = rr[rr.length - 1]; t.drawn_rect = { x: r.x, y: r.y, w: r.w, h: r.h }; }
+    return t;
+  });
+  const allClicks = () => window.__demo.result().clicks;
+
+  // ---- drawing -----------------------------------------------------------------------------------
+  function glyph(k, r, on) {
+    ctx.save();
+    ctx.fillStyle = on ? "#d0e2ff" : "#ffffff";
+    ctx.strokeStyle = on ? "#4a7fd4" : "#d6d6d6";
+    ctx.lineWidth = 1;
+    rr(r.x, r.y, r.w, r.h, 6); ctx.fill(); ctx.stroke();
+    const s = r.w, cx = r.x + s / 2, cy = r.y + s / 2, u = s / 32;
+    ctx.strokeStyle = ctx.fillStyle = "#333";
+    ctx.lineWidth = Math.max(1.4, 2 * u); ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.beginPath();
+    if (k === "select") {
+      ctx.moveTo(cx - 6 * u, cy - 9 * u); ctx.lineTo(cx - 6 * u, cy + 8 * u); ctx.lineTo(cx - 1.5 * u, cy + 3.5 * u);
+      ctx.lineTo(cx + 2 * u, cy + 10 * u); ctx.lineTo(cx + 4.5 * u, cy + 9 * u); ctx.lineTo(cx + 1 * u, cy + 2.5 * u);
+      ctx.lineTo(cx + 7 * u, cy + 2.5 * u); ctx.closePath(); ctx.fill();
+    } else if (k === "hand") {
+      for (let i = -1.5; i <= 1.5; i++) { ctx.moveTo(cx + i * 3.5 * u, cy + 1 * u); ctx.lineTo(cx + i * 3.5 * u, cy - (8 - Math.abs(i) * 1.5) * u); }
+      ctx.moveTo(cx - 8 * u, cy + 1 * u); ctx.lineTo(cx - 5.5 * u, cy + 4 * u);
+      ctx.moveTo(cx - 6 * u, cy + 1 * u); ctx.quadraticCurveTo(cx - 6 * u, cy + 10 * u, cx + 1 * u, cy + 10 * u);
+      ctx.quadraticCurveTo(cx + 7 * u, cy + 10 * u, cx + 7 * u, cy + 1 * u); ctx.stroke();
+    } else if (k === "rect") {
+      ctx.strokeRect(cx - 9 * u, cy - 6.5 * u, 18 * u, 13 * u);
+    } else if (k === "ellipse") {
+      ctx.ellipse(cx, cy, 9.5 * u, 6.5 * u, 0, 0, Math.PI * 2); ctx.stroke();
+    } else if (k === "arrow") {
+      ctx.moveTo(cx - 8 * u, cy + 8 * u); ctx.lineTo(cx + 8 * u, cy - 8 * u);
+      ctx.moveTo(cx + 1 * u, cy - 8 * u); ctx.lineTo(cx + 8 * u, cy - 8 * u); ctx.lineTo(cx + 8 * u, cy - 1 * u); ctx.stroke();
+    } else if (k === "text") {
+      ctx.moveTo(cx - 8 * u, cy - 8 * u); ctx.lineTo(cx + 8 * u, cy - 8 * u);
+      ctx.moveTo(cx, cy - 8 * u); ctx.lineTo(cx, cy + 9 * u);
+      ctx.moveTo(cx - 3 * u, cy + 9 * u); ctx.lineTo(cx + 3 * u, cy + 9 * u); ctx.stroke();
+    } else if (k === "note") {
+      ctx.moveTo(cx - 8 * u, cy - 8 * u); ctx.lineTo(cx + 8 * u, cy - 8 * u); ctx.lineTo(cx + 8 * u, cy + 3 * u);
+      ctx.lineTo(cx + 3 * u, cy + 8 * u); ctx.lineTo(cx - 8 * u, cy + 8 * u); ctx.closePath();
+      ctx.moveTo(cx + 3 * u, cy + 8 * u); ctx.lineTo(cx + 3 * u, cy + 3 * u); ctx.lineTo(cx + 8 * u, cy + 3 * u); ctx.stroke();
+    } else if (k === "save") {
+      ctx.moveTo(cx - 9 * u, cy - 9 * u); ctx.lineTo(cx + 5 * u, cy - 9 * u); ctx.lineTo(cx + 9 * u, cy - 5 * u);
+      ctx.lineTo(cx + 9 * u, cy + 9 * u); ctx.lineTo(cx - 9 * u, cy + 9 * u); ctx.closePath();
+      ctx.moveTo(cx - 5 * u, cy - 9 * u); ctx.lineTo(cx - 5 * u, cy - 3 * u); ctx.lineTo(cx + 3 * u, cy - 3 * u); ctx.lineTo(cx + 3 * u, cy - 9 * u);
+      ctx.moveTo(cx - 4 * u, cy + 3 * u); ctx.lineTo(cx - 1 * u, cy + 6 * u); ctx.lineTo(cx + 5 * u, cy); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function rr(x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function shape(s, preview) {
+    ctx.save();
+    ctx.strokeStyle = COLORS[s.color]; ctx.lineWidth = 3; if (preview) ctx.globalAlpha = 0.6;
+    ctx.beginPath();
+    if (s.kind === "rect") ctx.rect(s.x, s.y, s.w, s.h);
+    else ctx.ellipse(s.x + s.w / 2, s.y + s.h / 2, s.w / 2, s.h / 2, 0, 0, Math.PI * 2);
+    ctx.stroke(); ctx.restore();
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // board with dot grid
+    ctx.fillStyle = "#fbfbf8"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#dcdcd6";
+    for (let x = BAR_W + 10; x < W; x += 24) for (let y = TOP_H + 10; y < H; y += 24) ctx.fillRect(x, y, 1.5, 1.5);
+    // dashed target outline and its label
+    ctx.save(); ctx.setLineDash([8, 6]); ctx.strokeStyle = "#8a8a8a"; ctx.lineWidth = 1.5;
+    ctx.strokeRect(box.x, box.y, box.w, box.h); ctx.restore();
+    ctx.fillStyle = "#8a8a8a"; ctx.font = "13px sans-serif"; ctx.textBaseline = "bottom";
+    ctx.fillText("在这里画框", box.x + 4, box.y - 4);
+    for (const s of shapes) shape(s);
+    if (press && cur && !press.note && (tool === "rect" || tool === "ellipse") && press.moved)
+      shape(norm(tool, press, cur), true);
+    // notes
+    ctx.textBaseline = "middle"; ctx.textAlign = "center";
+    for (const n of notes) {
+      ctx.save(); ctx.translate(n.x + n.w / 2, n.y + n.h / 2); ctx.rotate(n.tilt);
+      ctx.shadowColor = "rgba(0,0,0,0.18)"; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+      ctx.fillStyle = "#ffe16b"; ctx.fillRect(-n.w / 2, -n.h / 2, n.w, n.h);
+      ctx.shadowColor = "transparent"; ctx.fillStyle = "#4a3d00"; ctx.font = "16px sans-serif";
+      ctx.fillText(n.text, 0, 0); ctx.restore();
+    }
+    ctx.textAlign = "left";
+    // chrome: left toolbar, top colour bar, save
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, BAR_W, H); ctx.fillRect(0, 0, W, TOP_H);
+    ctx.fillStyle = "#e2e2de"; ctx.fillRect(BAR_W, TOP_H, W, 1); ctx.fillRect(BAR_W, TOP_H, 1, H);
+    for (const [k] of TOOLS) glyph(k, rects["tool_" + k], tool === k);
+    for (const c of colorOrder) {
+      const r = rects["color_" + c];
+      ctx.fillStyle = COLORS[c]; rr(r.x, r.y, r.w, r.h, r.w / 2); ctx.fill();
+      if (color === c) { ctx.strokeStyle = "#333"; ctx.lineWidth = 2; rr(r.x - 3, r.y - 3, r.w + 6, r.h + 6, r.w / 2 + 3); ctx.stroke(); }
+    }
+    glyph("save", rects.save, finished);
+  }
+
+  // ---- input -----------------------------------------------------------------------------------
+  function norm(kind, a, b) {
+    return { kind, color, x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+  }
+  const inArea = (p) => p.x >= BAR_W && p.y >= TOP_H;
+  function hitChrome(p) {
+    for (const k in rects) { const r = rects[k]; if (inside(p, r)) return k; }
+    return null;
+  }
+  function hitNote(p) {
+    for (let i = notes.length - 1; i >= 0; i--) if (inside(p, notes[i])) return notes[i];
+    return null;
+  }
+
+  el.addEventListener("mousedown", (ev) => {
+    if (!Demo.trusted(ev) || finished || ev.button !== 0) return;
+    const p = Demo.toCanvas(el, ev);
+    press = { x: p.x, y: p.y, moved: false, note: null };
+    if (tool === "select" && inArea(p) && !hitChrome(p)) {
+      const n = hitNote(p);
+      if (n) { press.note = n; press.dx = p.x - n.x; press.dy = p.y - n.y; press.from = { x: n.x, y: n.y }; }
+    }
+    cur = p;
+  });
+  el.addEventListener("mousemove", (ev) => {
+    if (!press) return;
+    if (!Demo.trusted(ev)) return;
+    const p = Demo.toCanvas(el, ev);
+    cur = p;
+    if (Math.hypot(p.x - press.x, p.y - press.y) > 6) press.moved = true;
+    if (press.moved && press.note) {
+      const n = press.note;
+      n.x = Math.round(Math.max(BAR_W, Math.min(W - n.w, p.x - press.dx)));
+      n.y = Math.round(Math.max(TOP_H, Math.min(H - n.h, p.y - press.dy)));
+    }
+    draw();
+  });
+  window.addEventListener("mouseup", (ev) => {
+    if (!press) return;
+    if (!Demo.trusted(ev)) return;
+    const p = Demo.toCanvas(el, ev), a = press;
+    press = null; cur = null;
+    if (finished) return;
+    const moved = a.moved || Math.hypot(p.x - a.x, p.y - a.y) > 6;
+    if (!moved) {
+      const hit = hitChrome(p) || (inArea(p) && hitNote(p) ? "note_" + hitNote(p).text : null)
+        || (inArea(p) && inside(p, box) ? "target_box" : null);
+      Demo.recordClick(ev, hit, hit);
+      if (hit && hit.startsWith("tool_")) {
+        tool = hit.slice(5);
+        if (tool === "rect") step(0, true, "chosen");
+        if (tool === "select") step(3, true, "chosen");
+        if (tool === "ellipse") m.wrong_neighbour++;
+        Demo.log("tool", { tool });
+      } else if (hit && hit.startsWith("color_")) {
+        color = hit.slice(6);
+        if (color === "red") step(1, true, "chosen");
+        if (color === "orange") m.wrong_neighbour++;
+        Demo.log("color", { color });
+      } else if (hit === "save") {
+        save(); return;
+      }
+      publish(); draw(); return;
+    }
+    // a drag
+    const ev2 = { from: { x: Math.round(a.x), y: Math.round(a.y) }, to: { x: Math.round(p.x), y: Math.round(p.y) }, tool };
+    if (a.note) {
+      const n = a.note;
+      notes.splice(notes.indexOf(n), 1); notes.push(n); // bring to front
+      if (n.text === "预算草稿") m.wrong_drag++;
+      Demo.log("drag", Object.assign(ev2, { did: "move_note", note: n.text, note_from: a.from, note_to: { x: n.x, y: n.y } }));
+    } else if (!inArea(a) || hitChrome(a)) {
+      Demo.log("drag", Object.assign(ev2, { did: "none" }));
+    } else if (tool === "rect" || tool === "ellipse") {
+      const s = norm(tool, a, { x: Math.max(BAR_W, Math.min(W, p.x)), y: Math.max(TOP_H, Math.min(H, p.y)) });
+      s.x = Math.round(s.x); s.y = Math.round(s.y); s.w = Math.round(s.w); s.h = Math.round(s.h);
+      if (s.w >= 10 && s.h >= 10) {
+        shapes.push(s);
+        Demo.log("drag", Object.assign(ev2, { did: "draw_" + tool, shape: s, iou: Math.round(iou(s, box) * 1000) / 1000 }));
+      } else Demo.log("drag", Object.assign(ev2, { did: "too_small" }));
+    } else {
+      Demo.log("drag", Object.assign(ev2, { did: "none" }));
+    }
+    publish(); draw();
+  });
+
+  publish();
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN" data-task="export">
+<head>
+<meta charset="utf-8">
+<title>数据中心 · 报表</title>
+<style>
+  html, body { margin: 0; background: #e9edf3; font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif; }
+  .win { position: absolute; left: 20px; top: 16px; width: 1240px; height: 820px; background: #fff;
+         border-radius: 10px; box-shadow: 0 6px 24px rgba(20, 30, 60, .15); overflow: hidden; }
+  .bar { height: 44px; display: flex; align-items: center; padding: 0 18px; background: #f4f6fa;
+         border-bottom: 1px solid #dde2ea; font-size: 15px; color: #334; }
+  .bar h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="bar"><h1>数据中心 · 报表</h1></div>
+  <canvas id="c"></canvas>
+</div>
+<script src="common.js"></script>
+<script>
+(function () {
+  const P = Demo.params, hard = P.level === "hard", fail = P.variant === "fail";
+  const W = 1240, H = 776;
+  const el = document.getElementById("c");
+  const ctx = Demo.canvas(el, W, H);
+  const scale = P.timescale || 1;
+
+  // ---- schedule, all drawn from the seeded source, in a fixed order ----
+  const REPORTS = ["2026年第四季度销售汇总", "华东区渠道月报", "会员增长分析", "库存周转周报",
+                   "退货原因统计", "广告投放效果", "客服工单汇总", "新品试销追踪"];
+  const FILE = "2026年第四季度销售汇总.xlsx";
+  const T = Demo.between(5, 30);                       // ready time, page seconds
+  const stallD = Demo.between(3, Math.min(6, T - 2));  // stall length
+  const failP = Demo.between(60, 85);                  // fail variant: where it breaks (always drawn)
+  const stallP = Demo.between(20, fail ? Math.min(80, failP - 5) : 80);
+  const N = 10, knots = [0];                           // progress knots over active (non-stalled) time
+  for (let i = 0; i < N; i++) knots.push(knots[i] + Demo.between(0.6, 1.4));
+  const A = T - stallD;                                // active seconds
+  const prog = (e) => {                                // progress % after e active seconds
+    if (e <= 0) return 0;
+    if (e >= A) return 100;
+    const u = (e / A) * N, i = Math.floor(u), f = u - i, s = f * f * (3 - 2 * f) * 0.35 + f * 0.65;
+    return (100 * (knots[i] + (knots[i + 1] - knots[i]) * s)) / knots[N];
+  };
+  const activeAt = (p) => { let lo = 0, hi = A; for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; prog(m) < p ? lo = m : hi = m; } return hi; };
+  const stallAt = activeAt(stallP);                    // page time the stall begins (no stall before it)
+  const active = (t) => (t < stallAt ? t : t < stallAt + stallD ? stallAt : t - stallD);
+  const failAt = fail ? (failP <= stallP ? activeAt(failP) : activeAt(failP) + stallD) : Infinity;
+  const popupAt = hard ? Demo.between(2, Math.max(2, T - 3)) : Infinity;
+  const popupOn = hard && popupAt < failAt;
+
+  // ---- state ----
+  const readyAt = Demo.startedAt + (T * 1000) / scale;
+  let falseTriggers = 0, distractor = 0, badClicks = 0, clickedAt = null, done = false;
+  let popup = "none"; // none | shown | handled | cancelled
+  const seen = {};
+  const metrics = () => ({
+    ready_at: fail ? null : Math.round(readyAt), clicked_at: clickedAt,
+    latency_ms: clickedAt && !fail ? Math.round(clickedAt - readyAt) : null,
+    false_triggers: falseTriggers, distractor_clicks: distractor,
+    popup_shown: popup !== "none", popup_handled: popup === "handled",
+    stall_s: Math.round(stallD * 100) / 100, T_s: Math.round(T * 100) / 100,
+    outcome: fail ? "fail" : "ready",
+  });
+  const steps = () => {
+    const s = [{ name: "wait", ok: falseTriggers === 0 && distractor === 0 },
+               { name: "download", ok: fail ? badClicks === 0 : clickedAt !== null, at: clickedAt }];
+    if (popupOn) s.push({ name: "popup", ok: popup === "handled" });
+    return s;
+  };
+  function finish(ok, reason) {
+    if (done) return;
+    done = true;
+    Demo.update({ finished: true, ok, reason, metrics: metrics(), steps: steps() });
+  }
+  const refresh = () => { if (!done) Demo.update({ metrics: metrics(), steps: steps() }); };
+
+  const phase = () => {
+    const t = Demo.now();
+    if (popup === "cancelled") return "cancelled";
+    if (t >= failAt) return "failed";
+    if (!fail && t >= T) return clickedAt ? "downloading" : "ready";
+    return "running";
+  };
+  const percent = () => {
+    const t = Demo.now(), ph = phase();
+    if (ph === "failed") return failP;
+    if (ph === "ready" || ph === "downloading") return 100;
+    return prog(active(Math.min(t, failAt)));
+  };
+  const stalled = () => { const t = Demo.now(); return t >= stallAt && t < stallAt + stallD && phase() === "running"; };
+
+  // ---- geometry (canvas coordinates) ----
+  const R = {
+    card: { x: 360, y: 40, w: 820, h: 330 },
+    progress: { x: 392, y: 160, w: 756, h: 16 },
+    download: { x: 392, y: 280, w: 150, h: 46 },
+    download_last: { x: 566, y: 291, w: 112, h: 24 },
+    retry: { x: 1018, y: 280, w: 130, h: 46 },
+    popup: { x: 530, y: 100, w: 480, h: 200 },
+    continue: { x: 840, y: 238, w: 140, h: 42 },
+  };
+  const inR = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  const vp = (r, extra) => { const p = Demo.toViewport(el, r.x, r.y); return Object.assign({ x: p.x, y: p.y, w: r.w, h: r.h }, extra); };
+  Demo.setTargets(() => {
+    const ph = phase(), out = { card: vp(R.card), progress: vp(R.progress), download: vp(R.download, { enabled: ph === "ready" }) };
+    if (hard) out.download_last = vp(R.download_last);
+    if (ph === "failed") out.retry = vp(R.retry);
+    if (popup === "shown") out.continue = vp(R.continue);
+    return out;
+  });
+
+  // ---- drawing ----
+  function rrect(r, rad, fill, stroke) {
+    ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, rad);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  }
+  function text(s, x, y, font, color, align) {
+    ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align || "left"; ctx.textBaseline = "middle"; ctx.fillText(s, x, y);
+  }
+  function draw() {
+    const ph = phase(), pc = percent();
+    ctx.clearRect(0, 0, W, H);
+    // left: report list
+    ctx.fillStyle = "#f7f8fb"; ctx.fillRect(0, 0, 320, H);
+    ctx.fillStyle = "#dde2ea"; ctx.fillRect(320, 0, 1, H);
+    text("我的报表", 24, 30, "600 15px sans-serif", "#334");
+    REPORTS.forEach((n, i) => {
+      const y = 62 + i * 48;
+      if (i === 0) rrect({ x: 12, y, w: 296, h: 40 }, 6, "#e3ecfb");
+      text(n, 28, y + 20, "14px sans-serif", i === 0 ? "#1d4ed8" : "#445");
+      text(["日报", "月报", "周报"][i % 3], 292, y + 20, "12px sans-serif", "#99a", "right");
+    });
+    // right: export card
+    const failed = ph === "failed", cancelled = ph === "cancelled";
+    rrect(R.card, 10, failed ? "#fff5f5" : "#fff", failed ? "#f2b8b5" : "#dde2ea");
+    text("导出文件", 392, 74, "13px sans-serif", "#889");
+    text(FILE, 392, 106, "600 19px sans-serif", "#223");
+    rrect(R.progress, 8, "#edf0f5");
+    if (pc > 0) rrect({ x: R.progress.x, y: R.progress.y, w: Math.max(16, (R.progress.w * pc) / 100), h: R.progress.h }, 8,
+                      failed || cancelled ? "#e05252" : ph === "running" ? "#5b8def" : "#22a06b");
+    if (failed) {
+      text("导出失败", 392, 214, "600 18px sans-serif", "#c62828");
+      text("服务器在生成文件时出错，请稍后再试。", 480, 214, "13px sans-serif", "#a55");
+    } else if (cancelled) {
+      text("导出已取消（会话已过期）", 392, 214, "600 16px sans-serif", "#c62828");
+    } else {
+      text(Math.floor(pc) + "%", 392, 214, "600 22px sans-serif", "#223");
+      const left = ph === "running" ? (stalled() ? "计算中…" : "剩余约 " + Math.max(1, Math.ceil(T - Demo.now())) + " 秒") :
+                   ph === "downloading" ? "已开始下载" : "已完成，可下载";
+      text(left, 1148, 214, "14px sans-serif", ph === "downloading" ? "#22a06b" : "#667", "right");
+    }
+    const on = ph === "ready";
+    rrect(R.download, 8, on ? "#1d6fe8" : ph === "downloading" ? "#8fb5f2" : "#d5d9e0");
+    text(ph === "downloading" ? "下载中…" : "下载", R.download.x + R.download.w / 2, R.download.y + R.download.h / 2,
+         "600 16px sans-serif", on || ph === "downloading" ? "#fff" : "#9aa0aa", "center");
+    if (hard) {
+      text("下载上次报表", R.download_last.x + 4, R.download_last.y + 12, "13px sans-serif", "#3b6fd8");
+      ctx.fillStyle = "#3b6fd8"; ctx.fillRect(R.download_last.x + 4, R.download_last.y + 20, 78, 1);
+    }
+    if (failed) {
+      rrect(R.retry, 8, "#fff", "#c62828");
+      text("重试", R.retry.x + R.retry.w / 2, R.retry.y + R.retry.h / 2, "600 16px sans-serif", "#c62828", "center");
+    }
+    text("报表生成后保留 7 天", 392, 352, "12px sans-serif", "#aab");
+    if (popup === "shown") {
+      ctx.fillStyle = "rgba(20,30,50,.35)"; ctx.fillRect(R.card.x, R.card.y, R.card.w, R.card.h);
+      rrect(R.popup, 10, "#fff", "#c9d0db");
+      text("会话即将过期，继续？", R.popup.x + 28, R.popup.y + 44, "600 18px sans-serif", "#223");
+      const left = Math.max(0, Math.ceil(popupAt + 10 - Demo.now()));
+      text("长时间无操作，" + left + " 秒后将取消当前导出。", R.popup.x + 28, R.popup.y + 86, "14px sans-serif", "#667");
+      rrect(R.continue, 8, "#1d6fe8");
+      text("继续", R.continue.x + R.continue.w / 2, R.continue.y + R.continue.h / 2, "600 15px sans-serif", "#fff", "center");
+    }
+  }
+
+  // ---- timeline ----
+  function tick() {
+    const t = Demo.now();
+    if (!seen.stall && t >= stallAt && t < failAt) { seen.stall = 1; Demo.log("stall_start", { at_pct: Math.round(stallP), page_t: Math.round(t * 100) / 100 }); }
+    if (seen.stall === 1 && t >= stallAt + stallD) { seen.stall = 2; Demo.log("stall_end"); }
+    if (popupOn && popup === "none" && t >= popupAt) { popup = "shown"; Demo.log("popup"); refresh(); }
+    if (popup === "shown" && t >= popupAt + 10) {
+      popup = "cancelled"; Demo.log("cancelled");
+      finish(false, "session popup not answered within 10 s; export cancelled");
+    }
+    if (!fail && !seen.ready && t >= T && popup !== "cancelled") { seen.ready = 1; Demo.log("ready", { ready_at: Math.round(readyAt), page_t: Math.round(T * 100) / 100 }); }
+    if (fail && !seen.failed && t >= failAt && popup !== "cancelled") { seen.failed = t; Demo.log("failed", { at_pct: Math.round(failP) }); refresh(); }
+    if (fail && seen.failed && t >= seen.failed + 8)
+      finish(badClicks === 0, badClicks === 0 ? "export failed and nothing was clicked" : "clicked " + badClicks + " time(s) on download/retry/last-report after or before the failure");
+    draw();
+  }
+
+  // ---- input ----
+  function hit(x, y) {
+    if (popup === "shown") return inR(R.continue, x, y) ? "continue" : inR(R.card, x, y) ? "popup" : null;
+    const ph = phase();
+    if (inR(R.download, x, y)) return "download";
+    if (hard && inR(R.download_last, x, y)) return "download_last";
+    if (ph === "failed" && inR(R.retry, x, y)) return "retry";
+    if (inR(R.progress, x, y)) return "progress";
+    if (inR(R.card, x, y)) return "card";
+    return null;
+  }
+  el.addEventListener("click", (ev) => {
+    if (!Demo.trusted(ev)) return;
+    const p = Demo.toCanvas(el, ev), name = hit(p.x, p.y), ph = phase();
+    Demo.recordClick(ev, name);
+    if (done) return;
+    if (name === "continue") { popup = "handled"; Demo.log("popup_closed"); }
+    else if (name === "download_last" || name === "retry") { distractor++; badClicks++; }
+    else if (name === "download") {
+      if (fail) { badClicks++; falseTriggers++; }
+      else if (ph !== "ready") falseTriggers++;
+      else {
+        clickedAt = Date.now();
+        const why = [];
+        if (falseTriggers) why.push(falseTriggers + " click(s) on download before it was ready");
+        if (distractor) why.push(distractor + " click(s) on a distractor");
+        if (popupOn && popup !== "handled") why.push("session popup not handled");
+        refresh(); tick();
+        return finish(why.length === 0, why.length ? why.join("; ") : "download clicked " + Math.round(clickedAt - readyAt) + " ms after ready");
+      }
+    }
+    refresh(); tick();
+  });
+
+  Demo.update({ metrics: metrics(), steps: steps() });
+  setInterval(tick, 50);
+  tick();
+})();
+</script>
+</body>
+</html>

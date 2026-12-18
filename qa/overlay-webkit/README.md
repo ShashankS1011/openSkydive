@@ -25,7 +25,11 @@ Allow is drawn, the reducer's `picture`/`seen`, the parts' rectangles and frame/
 Steps: 0a-0b a hidden page, then the same page made visible; 1 fits; 2a-2c taller than the panel (top, picture
 in view with the text under the buttons, end); 2d-2g jump straight to the bottom past the picture, then
 wheel-sized steps back up; 3a-3d collapse with Cmd+Enter and a direct allow, expand, scroll through again;
-3e-3g collapse and expand when it all fits.
+3e-3g collapse and expand when it all fits; 4a-4b taller than the panel, answered with "Show the rest" only:
+the scroll hint is shown while Allow is withheld, each press scrolls a page, and once Allow comes no rectangle
+Show the rest had overlaps Allow's and what is drawn at the last one's centre is not Allow; 5a-5b a jump
+straight to the bottom past the picture: the hint says to scroll up, and each press of Show the rest scrolls up
+until Allow comes, with the same checks. Every step also fails if the scroll hint is shown together with Allow.
 
 An offscreen page is hidden (`document.visibilityState` is `hidden`, as for a minimised or covered window or one
 on another Space), and a hidden page sees nothing: the view counts no part as seen and does not look on its

@@ -197,6 +197,18 @@ def _on_screen(caption: str) -> bool | None:
 _WINDOW_LINE = re.compile(r'^Window (\d+)(?:: "(.*)")?(?:,| \(|$)', re.MULTILINE)
 
 
+# The driver's own lines (plan_steps): its header ``App: "X".`` alone on a line, or its window line
+# ``Window 0: "Title", App: "X"`` (plain in older drivers), at a line's start: text the window shows (its recognised
+# lines are in the same caption, quoted inside a list) is not read for it.
+_APP = re.compile(r'(?m)^(?:App: "([^"\n]+)"\.?$|Window \d+(?:: ".*")?, App: (?:"([^"\n]+)"|([^\n",]+)))')
+
+
+def app_of(caption: str) -> str | None:
+    """The app a driver picture is of, as its caption's window line names it (``Window 0: "Title", App: "X"``)."""
+    found = _APP.search(caption or "")
+    return next(name for name in found.groups() if name).strip() if found else None
+
+
 def window_of(caption: str) -> tuple[int, str] | None:
     """The window a picture is of, as its caption names it (``Window 0: "Title", App: X``): number and title."""
     found = _WINDOW_LINE.search(caption or "")

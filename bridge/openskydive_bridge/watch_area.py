@@ -9,13 +9,24 @@ and how hard:
   asked about (``read(window=n)``, its title and size every time; a resized window stops it, and the
   driver itself refuses a click on a window that changed size). The app in front: the one the first
   click brought there, before every later click; where it cannot be read then, no second click.
-* **What: as well as it can be told, and said so when asked.** The model looks only inside the area
-  (``region``: a target there is seen at its own pixels); the block under its point must be the
+* **What: as well as it can be told, and said so when asked.** The model looks at the area with a band of
+  ``MODEL_PAD`` px of the window around it (``model_view``: a target at the area's edge is seen whole, at its own
+  pixels); a point it gives outside the area is no target. The block under its point must be the
   agreed kind (``color_block``: even, the swatch's colour, the same size, no text on it). It stops
   when the window around the area changes, something comes over the area, or new words show in it
   (``region_guard``). A small pop-up inside the area, or a dimming layer on a dark page, may not be
   seen: the question says so.
-* **When: within ``MAX_AGE`` of the picture.** A picture's time is when it was asked for; a click
+* **Pictures: a frame source where there is one, else a driver read per click.** Where a frame source opens
+  (``frame_source``; on macOS the screen stream), the first picture after the yes is still read from the driver and
+  checked as below; then the source is opened for that window, and its first frame must agree with that picture
+  (the window around the area, the agreed block in it), else the driver is read every cycle as before. Every
+  frame gets the checks of every picture (the window's place and size every cycle, around and over the
+  area, the block); the window's title and the new words in the area are read from the driver in the background,
+  every ``CHECK_EVERY`` (the run log's ``checks``). On a still screen (no new frame within ``STILL_WAIT``) the
+  newest frame is used again only where the source itself confirms the screen still shows it (``again``; the run
+  log's ``confirmed``), timed at that confirmation; otherwise the driver is read that cycle.
+* **When: within ``MAX_AGE`` of the picture.** A driver picture's time is when it was asked for; a source frame's,
+  when the source got it (a frame used again: when the source last confirmed it); a click
   is sent at most ``MAX_AGE`` after it (checked after the bridge's answer), and each click's time
   from picture to click is in the run log. Between the picture and the click, changes are not seen:
   the question says so, in the bridge's own words.
@@ -57,22 +68,32 @@ from typing import Any, Awaitable, Callable
 from PIL import Image, ImageDraw
 
 from .authorizer import MORE_TEXT, PREVIEW_LIMIT, Agreement, fit_screen_text, fit_target, sent_scrub
+from .frame_source import FrameSource, Opener
 from .color_block import Block, Why, agreed, changed, find, matches
 from .desk_input import AreaInput
 from .locate import MIN_REGION, locate_with
 from .locate_model import Backend
 from .pixels import Unreadable, decode
-from .region_guard import Grid, grid, lines_in, new_text, outside, over, wordy
+from .region_guard import Grid, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 from .same_control import buttons_corner, quoted, seen, touches
-from .window_frames import Frame, unusable, window_of
+from .window_frames import Frame, app_of, unusable, window_of
 
 MAX_AREA_SHARE = 0.60  # of the window: an outer limit, not what keeps a click safe
 MAX_SIDE_SHARE = 0.90
 MODEL_SIDE = 448  # the model's input's longer side (gui_actor.SIDE)
+# px of the window's picture shown to the model around the area, each way, kept inside the window. With the crop
+# cut at the area's edge the model missed targets at that edge (QA, a 16x16 grid: 45/61 found; 61/61 with 40 px).
+# Only what the model sees grows: a point outside the area is still "absent", the Authorizer's limit is the area.
+MODEL_PAD = 40
 MIN_TARGET_IN_INPUT = 16  # px the agreed block must have in the model's input (provisional: 420x300 measured)
 EDGE = 4  # px inside the area's edge a click must be
 MIN_SCORE = 0.15  # only spares a click where nothing stands out; not what tells the target
 MAX_AGE = 0.6  # s from asking for the picture to sending the click
+# Pictures too old to click on in a row before it stops (``too_slow``); one more before the first click: a page that
+# waits for its first click brings no new frame, so those looks are driver reads, near MAX_AGE (desktop run, seed 3).
+# No picture older than MAX_AGE is ever clicked on.
+STALE_LIMIT = 2
+FIRST_STALE_LIMIT = 3
 CLICK_TIMEOUT = 2.0  # each read is bounded by its reader (``TextFrames``: ``watch_click.CALL_TIMEOUT``)
 MIN_GAP = 0.1  # s between the starts of two clicks
 NO_REACTION = 3
@@ -82,6 +103,16 @@ ABSENT_SECONDS = 3.0
 # the yes counts as the answer's only up to here, not up to the bridge's 2 s (hands_off.GRACE).
 GRACE = 0.5
 TO_STOP = "To stop: press Esc, or move the mouse."
+# The frame source (frame_source): s for a newer frame before the window is read from the driver instead (a still
+# screen); s at most for a frame in which the block last clicked has changed (frames from before the click's effect
+# are passed over, up to this); s for the source's first frame; s between the background driver reads (title, text).
+STILL_WAIT = 0.15
+REACT_WAIT = 0.3
+FIRST_FRAME_WAIT = 1.0
+CHECK_EVERY = 1.0
+# s a background driver read may take: longer, and the source is dropped and the driver read every cycle (a click
+# is never sent while the text and title checks are older than CHECK_EVERY + CHECK_DEADLINE + one cycle).
+CHECK_DEADLINE = 1.0
 WORST_EXTRA_CLICKS = 1  # clicks sent after your input began, at most
 
 
@@ -117,6 +148,15 @@ class Look:
     content: tuple[int, int]  # the window's part of the picture (without the rulers)
     scale: float  # capture px per picture px
     raw: tuple = ()  # (text as read, box): what the question shows
+    source: str = "driver"  # or "frames": from the frame source (its lines are the last driver read's)
+    seq: int = -1  # the source frame's number
+
+
+@dataclass(frozen=True)
+class Taken:
+    """A source frame's time, on the loop's clock (what ``MAX_AGE`` is held to)."""
+
+    taken_at: float
 
 
 Read = Callable[..., Awaitable[tuple[Frame, dict] | str]]
@@ -143,7 +183,7 @@ WHY = {
     "click_failed": "a click failed",
     "driver_timeout": "the driver did not answer in time",
     "model": "the local model could not answer",
-    "too_slow": "the pictures were too old to click on, twice",
+    "too_slow": "the pictures were too old to click on, several in a row",
     "changed_while_asked": "the window changed while you were asked, so nothing was clicked",
     "not_a_block": "the first candidate is not a block that can be held to",
     "bad_area": "the area cannot be used",
@@ -225,6 +265,19 @@ def area_preview(content: tuple[int, int], image, area: tuple[int, int, int, int
     return None
 
 
+def model_view(area: tuple[int, int, int, int], content: tuple[int, int]) -> tuple[int, int, int, int]:
+    """What the model is shown: the area grown by ``MODEL_PAD`` each way, kept inside the window's part."""
+    width, height = content
+    return (max(0, area[0] - MODEL_PAD), max(0, area[1] - MODEL_PAD), min(width, area[2] + MODEL_PAD),
+            min(height, area[3] + MODEL_PAD))
+
+
+def model_scale(area: tuple[int, int, int, int], content: tuple[int, int]) -> float:
+    """Model input px per picture px for what it is shown (``gui_actor.fit_size``: only ever made smaller)."""
+    view = model_view(area, content)
+    return min(1.0, MODEL_SIDE / max(view[2] - view[0], view[3] - view[1]))
+
+
 def area_box(region: object, content: tuple[int, int]) -> tuple[int, int, int, int] | str:
     """The area in the picture's pixels, or why it cannot be one."""
     if not (isinstance(region, list) and len(region) == 4
@@ -259,10 +312,12 @@ def placed(area: tuple[int, int, int, int], content: tuple[int, int]) -> str:
 class AreaClicker:
     def __init__(self, read: Read, backend: Backend, step: Call, authorize: Authorize, *, watch, holds, front,
                  revoke, user_moved=None, run=asyncio.to_thread, clock=time.monotonic, sleep=asyncio.sleep,
-                 preview=None, system=None, scrub=None, desk=None, hands_busy=None, hands_free=None):
+                 preview=None, system=None, scrub=None, desk=None, hands_busy=None, hands_free=None,
+                 frames: Opener | None = None):
         """``desk``: the input by kind (``desk_input``); ``hands_busy(agreement, seconds)`` asks the app to step its
         bar aside (None once it has, else why not), ``hands_free(agreement)`` says it is over. Without them the
-        area mode does not run."""
+        area mode does not run. ``frames``: opens the window's frame source (``frame_source.Opener``, which may
+        block) or says why there is none; without it every picture is a driver read."""
         self._read = read
         self._backend = backend
         self._step = step
@@ -281,6 +336,7 @@ class AreaClicker:
         self._desk = desk
         self._hands_busy = hands_busy
         self._hands_free = hands_free
+        self._frames = frames
 
     async def __call__(self, app, target: str, region: object, seconds: float, most: int, click_code,
                        title: str) -> Done:
@@ -321,17 +377,17 @@ class AreaClicker:
         block = agreed(looked.image, x, y, area, looked.lines)
         if isinstance(block, str):
             return self._ended(("not_a_block", block), record)
-        scale = min(1.0, MODEL_SIDE / max(area[2] - area[0], area[3] - area[1]))
+        scale = model_scale(area, looked.content)
         if min(block.size) * scale < MIN_TARGET_IN_INPUT:
             return self._ended(("bad_area", f"the target, {block.size[0]}x{block.size[1]} px, is too small for the "
                                             "model in an area this large: give a smaller area around where it shows"),
                                record)
-        words = lines_in(looked.lines, area)
+        words = placed_lines_in(looked.lines, area)  # (text, box): kept for new_text, never logged
         window = looked.window[0]
         inner = (area[0] + EDGE, area[1] + EDGE, area[2] - EDGE, area[3] - EDGE)
         agreement = Agreement(app, inner, most, float("inf"), self._clock, window=window)
         read = lines_in(looked.raw, area)
-        question = self._question(app, area, looked, block, [line for line in read if wordy(line)], bool(read),
+        question = self._question(area, looked, block, [line for line in read if wordy(line)], bool(read),
                                   most, seconds)
         picture = self._preview(looked.content, looked.image, area, (x, y), block) if self._preview else None
         if picture is None:  # never asked without the picture of what it agrees to
@@ -352,12 +408,21 @@ class AreaClicker:
         finally:
             self._revoke(agreement)
 
-    def _question(self, app, area, looked: Look, block: Block, words: list[str], any_text: bool, most,
+    def _named(self, looked: Look) -> str:
+        """The app as the question names it: the driver's own name for it, from the caption of the picture asked
+        about (the system's name for the process, not anything the page or the model wrote), scrubbed and cut; else
+        "this window". Never the reference a tool was given (a bare number such as 0), and never the window's title:
+        that is window text, which the page controls and which only ``screen_text`` carries."""
+        name = app_of(looked.frame.caption)
+        return fit_screen_text([name], self._scrub)[0] if name else "this window"
+
+    def _question(self, area, looked: Look, block: Block, words: list[str], any_text: bool, most,
                   seconds) -> str:
         """The bridge's own words only. The area's lines that are more than numbers are counted in a warning, not
         quoted: the window's text goes in ``screen_text`` alone, which the overlay shows and remote clients never
         get (the question itself reaches them). What the assistant wrote is shown apart too."""
-        return (f"Click in {app}, again and again, {block.describe()} wherever one shows inside the area "
+        return (f"Click in {self._named(looked)}, again and again, {block.describe()} wherever one shows inside the "
+                f"area "
                 f"{placed(area, looked.content)} (outlined in the picture); up to {most} clicks within {seconds:g} s."
                 + (f" There is text in the area ({len(words)} line{'s' if len(words) != 1 else ''} that "
                    f"{'are' if len(words) != 1 else 'is'} more than numbers, shown below with the window's text); "
@@ -402,6 +467,12 @@ class AreaClicker:
         front: int | None = None
         no_reaction = stale = misses = 0
         last_seen = started
+        source: FrameSource | None = None
+        backdrop = None  # what the frames are pasted on: the driver picture's rulers only (the window's part is cleared)
+        seen_seq = -1
+        lines: tuple = asked.lines  # the text lines of the last driver read (stream frames have none of their own)
+        check: asyncio.Future | None = None  # the background driver read, with a frame source
+        last_check = started
         try:
             while True:
                 if clicks >= most:
@@ -416,13 +487,56 @@ class AreaClicker:
                     break
                 cycle: dict = {}
                 record["cycles"].append(cycle)
-                looked = await self._look(app, window[0], cycle)
-                if isinstance(looked, tuple):
-                    ended, detail = looked
-                    break
-                if looked.window[1] != window[1] or looked.content != asked.content:
-                    ended, detail = "window_changed", "its title or size is not the one asked about"
-                    break
+                begun = self._clock()
+
+                def stage(name: str, cycle=cycle, begun=begun) -> None:
+                    """ms from the cycle's start to each stage it reached (the run log's ``at``: timing only)."""
+                    cycle.setdefault("at", {})[name] = round((self._clock() - begun) * 1000, 1)
+
+                if check is not None and check.done():  # the background driver read: title, size, around, words
+                    try:
+                        got = check.result()
+                    except Exception as error:  # noqa: BLE001 - a read that fails ends the loop with why
+                        got = ("no_picture", f"the background read of the window failed ({type(error).__name__})")
+                    check = None
+                    found_why = self._checked(got, window, asked.content, reference, words, area)
+                    if found_why is not None:
+                        ended, detail = found_why
+                        cycle["by_check"] = True
+                        break
+                    lines = got.lines
+                if source is not None and self._check_late(check, last_check):
+                    record["frames_stopped"] = (f"the background read of the window took over {CHECK_DEADLINE:g} s, "
+                                                "so the driver is read every cycle")
+                    check = self._drop_check(check)
+                    source = self._close_source(source)
+                looked = None
+                if source is not None:
+                    try:
+                        why = source.window_change()
+                    except Exception as error:  # noqa: BLE001 - unknown is not unchanged: stop using the source
+                        record["frames_stopped"] = f"the frame source failed ({type(error).__name__})"
+                        source, why = self._close_source(source), None
+                    if why is not None:
+                        ended, detail = "window_changed", why
+                        break
+                if source is not None:
+                    looked = await self._source_look(source, seen_seq, clicked_block, asked, lines, cycle, backdrop)
+                    if isinstance(looked, str):  # the source stopped: the driver every cycle from here on
+                        record["frames_stopped"] = looked
+                        source = self._close_source(source)
+                        looked = None
+                    elif looked is not None:
+                        seen_seq = looked.seq
+                if looked is None:
+                    looked = await self._look(app, window[0], cycle)
+                    if isinstance(looked, tuple):
+                        ended, detail = looked
+                        break
+                    if looked.window[1] != window[1] or looked.content != asked.content:
+                        ended, detail = "window_changed", "its title or size is not the one asked about"
+                        break
+                stage("looked")
                 if reference is None:  # the first picture after the yes: still the window asked about?
                     why = outside(asked.grid, looked.grid, area)
                     if why is None and find(looked.image, area, block, looked.lines) is None:
@@ -431,6 +545,11 @@ class AreaClicker:
                         ended, detail = "changed_while_asked", why
                         break
                     reference = looked.grid
+                    if self._frames is not None:
+                        opened = await self._open_source(looked, window, area, block, reference, record)
+                        if opened is not None:
+                            source, seen_seq, backdrop = opened
+                            last_check = self._clock()
                 why = outside(reference, looked.grid, area)
                 if why is not None:
                     ended, detail = "outside_changed", why
@@ -441,10 +560,17 @@ class AreaClicker:
                         ended, detail = "covered", why
                         break
                 previous = looked.grid
-                why = new_text(words, lines_in(looked.lines, area))
-                if why is not None:
-                    ended, detail = "new_text", why
-                    break
+                if looked.source == "driver":
+                    why = new_text(words, placed_lines_in(looked.lines, area))
+                    if why is not None:
+                        ended, detail = "new_text", why
+                        break
+                    lines = looked.lines
+                if source is not None and check is None and self._clock() - last_check >= CHECK_EVERY:
+                    last_check = self._clock()
+                    note: dict = {}
+                    record.setdefault("checks", []).append(note)
+                    check = asyncio.ensure_future(self._look(app, window[0], note))
                 if clicked_block is not None:  # did the last click change its block?
                     reacted = changed(looked.image, clicked_block)
                     cycle["reacted"] = reacted
@@ -458,7 +584,9 @@ class AreaClicker:
                 if stop is not None:
                     ended, detail = stop
                     break
+                stage("checked")
                 found = await self._point(looked, area, target, cycle)
+                stage("model")
                 hit = miss = None
                 if isinstance(found, tuple) and isinstance(found[0], str):
                     if found[0] != "absent":
@@ -480,6 +608,7 @@ class AreaClicker:
                         break
                     continue
                 misses, last_seen = 0, self._clock()
+                stage("matched")
                 if not (area[0] + EDGE <= x <= area[2] - EDGE and area[1] + EDGE <= y <= area[3] - EDGE):
                     ended, detail = "edge", f"({x}, {y}) is within {EDGE} px of the area's edge"
                     break
@@ -491,17 +620,21 @@ class AreaClicker:
                 if stop is not None:
                     ended, detail = stop
                     break
+                if source is not None and self._check_late(check, last_check):  # dropped at the next cycle's top
+                    continue
                 if clicks and front is None:
                     ended, detail = "front_unknown", ("after the first click the app in front could not be read, so "
                                                       "another app coming to the front could not be told")
                     break
-                if front is not None and self._front() != front:
+                stage("before_front")
+                if front is not None and self._front_now(source, cycle) != front:
                     ended = "front_changed"
                     break
+                stage("front")
                 if self._clock() - looked.frame.taken_at > MAX_AGE:  # look again rather than ask about an old one
                     stale += 1
                     cycle["late_ms"] = round((self._clock() - looked.frame.taken_at) * 1000, 1)
-                    if stale >= 2:
+                    if stale >= (STALE_LIMIT if clicks else FIRST_STALE_LIMIT):
                         ended = "too_slow"
                         detail = f"{self._clock() - looked.frame.taken_at:.2f} s from asking for the picture"
                         break
@@ -511,6 +644,7 @@ class AreaClicker:
                     break
                 code = click_code(app, x, y, window[0])
                 note = await self._authorize(f"Click {quoted(target)}", code, repeat=agreement)
+                stage("authorized")
                 if note is not None:
                     ended, detail = "held", note
                     break
@@ -525,6 +659,7 @@ class AreaClicker:
                     ended, detail = stop
                     break
                 cycle["read_to_click_ms"] = round(age * 1000, 1)  # only clicks that are sent
+                stage("sent")
                 stale = 0
                 watch.acting()
                 last_click = sent
@@ -537,6 +672,7 @@ class AreaClicker:
                 finally:
                     watch.acted()
                 cycle["click_ms"] = round((self._clock() - sent) * 1000, 1)
+                stage("clicked")
                 if getattr(result, "isError", False):
                     ended, detail = "click_failed", _text(result)
                     break
@@ -547,6 +683,10 @@ class AreaClicker:
         except asyncio.CancelledError:
             record.update(clicks=clicks, ended="stopped", seconds=round(self._clock() - started, 3))
             raise
+        finally:
+            self._drop_check(check)
+            if source is not None:
+                self._close_source(source)
         if ended == "user_input" and self._user_moved is not None:
             self._user_moved()  # as the bridge does for any step: the run pauses for you
         elapsed = self._clock() - started
@@ -556,6 +696,128 @@ class AreaClicker:
             record["read_to_click_ms"] = sorted(ages)
         text = f"Clicked {quoted(target)} {clicks} times in {elapsed:.1f} s inside the area; stopped: {WHY[ended]}"
         return Done(text + (f" ({detail})." if detail else "."), clicks, ended, record)
+
+    def _check_late(self, check, started: float) -> bool:
+        """Whether the background driver read in flight is past ``CHECK_DEADLINE``."""
+        return check is not None and not check.done() and self._clock() - started > CHECK_DEADLINE
+
+    def _drop_check(self, check) -> None:
+        if check is not None and not check.done():
+            check.cancel()
+        return None
+
+    def _checked(self, got, window, content, reference: Grid, words, area) -> tuple[str, str] | None:
+        """Why the background driver read ends the loop, or None: the checks of a driver picture."""
+        if isinstance(got, tuple):
+            return got
+        if got.window[1] != window[1] or got.content != content:
+            return "window_changed", "its title or size is not the one asked about"
+        why = outside(reference, got.grid, area)
+        if why is not None:
+            return "outside_changed", why
+        why = new_text(words, placed_lines_in(got.lines, area))
+        if why is not None:
+            return "new_text", why
+        return None
+
+    async def _open_source(self, looked: Look, window, area, block: Block, reference: Grid,
+                           record: dict) -> tuple[FrameSource, int, Any] | None:
+        """The window's frame source, once its first frame agrees with the driver's picture ``looked`` (the window
+        around the area, the agreed block in it); else None, with why in the run log (the driver every cycle). A
+        source that is not used is closed, whatever happened."""
+        started = self._clock()
+        try:
+            part, backdrop = _window_part(looked)
+            opened = await self._run(self._frames, looked.frame.caption, window[1], part)
+        except Exception as error:  # noqa: BLE001 - an opener that fails leaves the driver every cycle
+            opened = f"the frame source could not open ({type(error).__name__})"
+        if isinstance(opened, str):
+            record["frames"] = opened
+            return None
+        why: str | None = "it was not checked"
+        try:
+            shot = await self._run(opened.next, -1, FIRST_FRAME_WAIT)
+            why = ("no frame came" if shot is None else shot if isinstance(shot, str)
+                   else outside(reference, grid(_pasted(backdrop, shot.image), looked.content), area))
+            if why is None and find(_pasted(backdrop, shot.image), area, block, looked.lines) is None:
+                why = f"{block.describe()} does not show in the source's frame"
+        except Exception as error:  # noqa: BLE001 - a source that fails is not used
+            why = f"it failed ({type(error).__name__})"
+        finally:
+            if why is not None:
+                self._close_source(opened)
+        if why is not None:
+            record["frames"] = f"not used: {why}"
+            return None
+        record["frames"] = "used"
+        record["frames_open_ms"] = round((self._clock() - started) * 1000, 1)
+        return opened, shot.seq, backdrop
+
+    async def _source_look(self, source: FrameSource, after: int, clicked: Block | None, asked: Look, lines,
+                           cycle: dict, backdrop) -> Look | str | None:
+        """The newest source frame after ``after`` as a picture; once a click went, the newest in which its block
+        changed (up to ``REACT_WAIT``: a press flash that is over by the newest frame is not taken for a reaction).
+        None: no new frame within ``STILL_WAIT`` (the driver is read instead); text: the source cannot be used."""
+        started = self._clock()
+        held = None  # a frame in which the clicked block changed, while a newer one is looked for
+        try:
+            while True:
+                shot = await self._run(source.next, after, 0 if held is not None else STILL_WAIT)
+                if isinstance(shot, str):
+                    return shot
+                if shot is None:
+                    if held is None:
+                        again = getattr(source, "again", None)
+                        shot = await self._run(again, after) if again is not None and after else None
+                        if shot is None:
+                            cycle["still"] = True
+                            return None
+                        cycle["confirmed"] = True  # the same frame, which the source vouches is still the screen
+                        break
+                    shot = held  # nothing newer: the changed frame is the newest
+                    break
+                after = shot.seq
+                if clicked is None:
+                    break
+                if changed(_pasted(backdrop, shot.image), clicked):
+                    held = shot
+                    if self._clock() - started >= REACT_WAIT:  # frames keep coming: take this one
+                        break
+                    continue
+                held = None  # the newest frame shows the block as before (a press flash, or not yet)
+                if self._clock() - started >= REACT_WAIT:
+                    break
+        except Exception as error:  # noqa: BLE001 - a source that fails is not used any more
+            return f"the frame source failed ({type(error).__name__})"
+        age = shot.age()
+        cycle.update(source="frames", frame_ms=round((self._clock() - started) * 1000, 1),
+                     frame_age_ms=round(age * 1000, 1))
+        image = _pasted(backdrop, shot.image)
+        return Look(Taken(self._clock() - age), image, lines, asked.window, grid(image, asked.content),
+                    asked.content, asked.scale, (), source="frames", seq=shot.seq)
+
+    def _front_now(self, source: FrameSource | None, cycle: dict):
+        """The app in front before a click: from the frame source where it vouches for a current answer (its helper
+        reads Launch Services every 10 ms), else from the system (``front``), as without a source. The same answer
+        either way."""
+        read = getattr(source, "front", None) if source is not None else None
+        if read is not None:
+            try:
+                known, app = read()
+            except Exception:  # noqa: BLE001 - a source that cannot tell: the system is asked
+                known, app = False, None
+            if known:
+                cycle["front_from"] = "source"
+                return app
+        cycle["front_from"] = "system"
+        return self._front()
+
+    def _close_source(self, source: FrameSource) -> None:
+        try:
+            source.close()
+        except Exception:  # noqa: BLE001 - the helper ends with its own exit; the loop's answer stands
+            pass
+        return None
 
     def _ended(self, found: tuple, record: dict) -> Done:
         ended, detail = found
@@ -586,8 +848,10 @@ class AreaClicker:
                     _as_read(found, view.scale))
 
     async def _point(self, looked: Look, area, target: str, cycle: dict) -> tuple:
-        """The model's point inside the area, in the picture's pixels; or ("absent", why), or an end reason."""
-        crop = looked.image.crop(area)
+        """The model's point inside the area, in the picture's pixels; or ("absent", why), or an end reason. The
+        model is shown ``model_view`` (the area and a band around it); a point in the band is "absent"."""
+        view = model_view(area, looked.content)
+        crop = looked.image.crop(view)
         started = self._clock()
         point = await locate_with(self._backend, crop, target, self._run, cycle)
         cycle["model_ms"] = round((self._clock() - started) * 1000, 1)
@@ -596,10 +860,30 @@ class AreaClicker:
         cycle["confidence"] = round(point.confidence, 3)
         if point.confidence < MIN_SCORE:
             return "absent", Why(f"nothing stood out (score {point.confidence:.2f})", "low_score")
-        x, y = round(point.x) + area[0], round(point.y) + area[1]
+        x, y = round(point.x) + view[0], round(point.y) + view[1]
         if not (area[0] <= x < area[2] and area[1] <= y < area[3]):
             return "absent", Why("the model pointed outside the area", "model_outside_area")
         return x, y
+
+
+def _window_part(looked: Look) -> tuple[tuple[int, int], Any]:
+    """The window's own part of a driver picture (without the driver's rulers, which ``content`` may hold), and a
+    picture of ``content``'s size with the rulers alone, to paste frames on: what is compared stays the same."""
+    width, height = looked.content
+    margins = getattr(looked.frame, "margins", None) or (0, 0)
+    part = (min(width, looked.image.width - margins[0]), min(height, looked.image.height - margins[1]))
+    backdrop = looked.image.crop((0, 0, width, height)).convert("RGB")
+    backdrop.paste((0, 0, 0), (0, 0, *part))  # nothing of the window is kept
+    return part, backdrop
+
+
+def _pasted(backdrop, image):
+    """A frame of the window's part on the rulers' backdrop: a picture like the driver's."""
+    if backdrop is None or image.size == backdrop.size:
+        return image
+    out = backdrop.copy()
+    out.paste(image, (0, 0))
+    return out
 
 
 def _as_read(found: dict, scale: float) -> tuple:
