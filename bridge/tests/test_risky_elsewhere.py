@@ -163,10 +163,12 @@ def test_a_hindi_button_s_label_asks_with_a_title_that_names_nothing():
             "\t13 button रद्द करें\n\t14 button प्रकाशित पोस्ट देखें\n\t15 link पासवर्ड भूल गए?\n"
             "\t16 text field पासवर्ड\n\t17 button पोस्ट देखें\n\t18 button ठीक है\n"
             "\t19 button भेज दो\n\t20 button हटाएं\n\t21 button प्रकाशित कर दो\n"
-            "\t22 button \u0959रीदें\n\t23 button भेज दिया\n\t24 button हटा दें\n")
-    for number in (5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 22, 24):
+            "\t22 button \u0959रीदें\n\t23 button भेज दिया\n\t24 button हटा दें\n"
+            "\t25 button संदेश भेज दो\n\t26 button फ़ाइल हटा दें\n\t27 button टिकट खरीद लो\n"
+            "\t28 button पोस्ट प्रकाशित कर दो\n\t29 button अभी ऑर्डर करें\n\t30 button संदेश भेज दिया\n")
+    for number in (5, 6, 7, 8, 9, 10, 11, 12, 19, 20, 21, 22, 24, 25, 26, 27, 28, 29):
         assert asks(tree, number, "बटन दबाएँ"), number
-    for number in (4, 13, 14, 15, 16, 17, 18, 23):
+    for number in (4, 13, 14, 15, 16, 17, 18, 23, 30):
         assert not asks(tree, number, "बटन दबाएँ"), number
 
 
