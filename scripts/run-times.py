@@ -21,6 +21,8 @@ text, window title or code, whether or not a log line holds any. A log that cann
 named on stderr and still gets a row.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import math
@@ -64,7 +66,7 @@ def _ms(value: object) -> float | None:
 def summarise(path: Path) -> dict:
     """One run's phase times in seconds (None for a phase it never reached), and its counts."""
     preparing = steps = total = None
-    model = driver = 0.0
+    model = driver = None
     model_calls = plan_steps = 0
     result = "-"
     last = 0.0
@@ -88,9 +90,9 @@ def summarise(path: Path) -> dict:
             if preparing is None and at is not None:
                 preparing = at / 1000
         elif event == "model_call_ended" and took is not None:
-            model += took / 1000
+            model = (model or 0.0) + took / 1000
         elif event == "tool_call" and took is not None:
-            driver += took / 1000
+            driver = (driver or 0.0) + took / 1000
         elif event == "plan" and isinstance(entry.get("steps"), list):
             for step in entry["steps"]:
                 if isinstance(step, dict):
@@ -102,7 +104,8 @@ def summarise(path: Path) -> dict:
             word = entry.get("result")
             result = word if isinstance(word, str) and RESULT.fullmatch(word) else "-"
     return {"run": path.stem, "result": result, "preparing": preparing, "model": model,
-            "driver": driver, "steps": steps, "total": total if total is not None else last / 1000,
+            "driver": driver, "steps": steps,
+            "total": total if total is not None else (last / 1000 if last else None),
             "model_calls": model_calls, "plan_steps": plan_steps}
 
 
